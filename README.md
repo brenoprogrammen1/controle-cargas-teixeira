@@ -1,2 +1,31 @@
-# controle-cargas-teixeira
-Controle de cargas Teixeira - web app para carregamento, pesos variáveis, incidentes e relatório em Excel
+# Controle de Cargas — Teixeira
+
+Aplicativo web (GitHub Pages) para controle de carregamento de cargas: produtos e caixas carregadas, foto do Planejamento Produtivo, pesos variáveis caixa a caixa, incidentes e relatório em Excel. Interface em vermelho e branco, otimizada para celular, em português.
+
+## Como publicar no GitHub Pages
+
+1. Suba estes arquivos na raiz do repositório: `index.html`, `style.css`, `app.js` e `README.md`.
+2. No GitHub, abra **Settings → Pages**.
+3. Em **Build and deployment**, escolha **Deploy from a branch**, branch `main`, pasta `/ (root)` e salve.
+4. Em alguns minutos o site fica em `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/`.
+5. No celular, abra o link e use **Adicionar à tela inicial** para usar como aplicativo.
+
+## Uso rápido para a equipe
+
+1. **Entre com seu nome** (sem senha). Ele fica salvo no aparelho e registrado em cada carregamento e incidente. Para trocar, use “Trocar responsável” na aba Relatório.
+2. **Foto do planejamento:** na aba Foto/Falta, envie a foto do Planejamento Produtivo. O app lê **somente as colunas “PEDIDOS CARGA”** (ignora Fábrica, Estoque e Falta Produzir). Confira/corrija os valores e aplique. Se a foto tiver Carga 1, 2, 3..., cada uma vira um carregamento separado.
+3. **Escolha a carga** em “Qual carga você vai lançar?”. O saldo de uma carga **não** abate a outra, e uma carga posterior fica **bloqueada** até a anterior ser completada ou finalizada (uma carga não atravessa a outra).
+4. Informe **placa, motorista e destino** na aba Carga.
+5. Conte as caixas na aba **Produtos** (busca + botões grandes de +/−).
+6. Na aba **Pesos Variáveis**, digite o peso de **cada caixa** e toque em **+ Adicionar caixa**. Cada peso fica guardado um por um; registrar um peso novo não apaga os anteriores. Dá para corrigir ou remover um peso individual.
+7. Registre **incidentes** com hora, responsável, perdas e setor.
+8. Toque em **✅ FINALIZAR CARGA** na aba Carga. O app avisa pendências, gera o **relatório em Excel** (abas `quantidades`, `pesos variaveis` com os pesos um por um e `incidentes`) e oferece compartilhar o arquivo e enviar o resumo pelo WhatsApp e para **custos4@teixeira.com.br** (o envio você confirma no aplicativo de mensagens/e-mail).
+
+## Avisos importantes
+
+- **Os dados ficam salvos apenas no navegador de cada aparelho** (`localStorage`). Eles **não sincronizam entre a equipe**: a carga lançada em um celular não aparece em outro, e limpar os dados do navegador apaga os registros daquele aparelho.
+- Por isso, **exporte o backup** (aba Relatório) com frequência e guarde o arquivo. O backup pode ser restaurado no mesmo ou em outro aparelho.
+- A **leitura da foto (OCR)** e a **geração do Excel** usam bibliotecas carregadas da internet (CDN), então precisam de conexão. Sem internet, lance o previsto manualmente na aba Foto/Falta.
+- A foto precisa estar reta e nítida; sempre confira os valores lidos antes de aplicar. Foto de tela com reflexo pode gerar leitura errada.
+- O login é só o **nome do responsável**, sem senha — serve para identificar quem lançou, não é proteção de acesso.
+- Esta é a versão oficial do aplicativo. A versão dentro do Muse não sincroniza com esta; não lance dados nas duas.

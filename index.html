@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c8102e">
+<title>Controle de Cargas — Teixeira</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+</head>
+<body>
+<header class="topo">
+  <div class="topo-titulo">
+    <span class="logo" aria-hidden="true">🚚</span>
+    <div>
+      <h1>Controle de Cargas</h1>
+      <p id="topo-responsavel">Teixeira</p>
+    </div>
+  </div>
+  <button id="btn-tema" class="btn-tema" type="button" aria-label="Alternar tema claro/escuro">🌙</button>
+</header>
+
+<!-- Entrada: só o nome do responsável -->
+<section id="tela-entrada" class="tela-entrada" hidden>
+  <div class="card entrada-card">
+    <h2>Quem vai carregar?</h2>
+    <p>Digite seu nome. Ele fica salvo neste aparelho e registrado em cada carregamento e incidente. Não precisa de senha.</p>
+    <label for="input-nome">Nome do responsável</label>
+    <input id="input-nome" type="text" autocomplete="name" placeholder="Ex.: Brenno" enterkeyhint="go">
+    <button id="btn-entrar" class="btn btn-primario btn-grande" type="button">Entrar</button>
+    <p class="aviso-local">⚠️ Os dados ficam salvos <strong>só neste navegador/aparelho</strong> e não sincronizam com a equipe. Faça backup na aba Relatório.</p>
+  </div>
+</section>
+
+<main id="app" hidden>
+  <!-- Seletor de carga -->
+  <section class="card seletor-carga">
+    <h2>Qual carga você vai lançar?</h2>
+    <div id="lista-cargas" class="lista-cargas"></div>
+    <div class="linha-botoes">
+      <button id="btn-nova-carga" class="btn btn-secundario" type="button">+ Nova carga manual</button>
+      <button id="btn-foto-inicio" class="btn btn-secundario" type="button">📷 Foto do planejamento</button>
+    </div>
+    <p id="aviso-bloqueio" class="aviso-bloqueio" hidden></p>
+  </section>
+
+  <!-- ABA CARGA -->
+  <section id="aba-carga" class="aba">
+    <div class="card">
+      <h2 id="carga-titulo">Carga</h2>
+      <p id="carga-meta" class="meta"></p>
+      <div class="resumo-grid">
+        <div class="resumo-item"><span>Previsto</span><strong id="res-previsto">0</strong></div>
+        <div class="resumo-item"><span>Carregado</span><strong id="res-carregado">0</strong></div>
+        <div class="resumo-item destaque"><span>Falta</span><strong id="res-falta">0</strong></div>
+      </div>
+      <div class="barra"><div id="barra-progresso"></div></div>
+      <label for="input-placa">Placa do caminhão</label>
+      <input id="input-placa" type="text" placeholder="Ex.: ABC1D23" autocapitalize="characters">
+      <label for="input-motorista">Nome do motorista</label>
+      <input id="input-motorista" type="text" placeholder="Nome do motorista">
+      <label for="input-destino">Destino / carga</label>
+      <input id="input-destino" type="text" placeholder="Ex.: SP / Speedylog">
+      <button id="btn-finalizar" class="btn btn-finalizar" type="button">✅ FINALIZAR CARGA</button>
+      <p class="meta">Ao finalizar, o relatório em Excel é gerado para baixar e compartilhar (WhatsApp/e-mail).</p>
+    </div>
+    <div class="card">
+      <h3>O que falta carregar</h3>
+      <div id="lista-falta"></div>
+    </div>
+  </section>
+
+  <!-- ABA PRODUTOS -->
+  <section id="aba-produtos" class="aba" hidden>
+    <div class="card">
+      <h2>Produtos — caixas carregadas</h2>
+      <input id="busca-produto" type="search" placeholder="🔎 Buscar produto..." aria-label="Buscar produto">
+      <label class="check-linha"><input id="check-so-previstos" type="checkbox"> Mostrar só produtos previstos nesta carga</label>
+      <div id="lista-produtos"></div>
+    </div>
+  </section>
+
+  <!-- ABA PESOS VARIÁVEIS -->
+  <section id="aba-pesos" class="aba" hidden>
+    <div class="card">
+      <h2>Pesos Variáveis</h2>
+      <p class="meta">Digite o peso de <strong>cada caixa</strong> e toque em <strong>Adicionar caixa</strong>. Cada peso fica guardado um por um no relatório — registrar um peso novo <strong>não apaga</strong> as caixas anteriores, só adiciona mais uma.</p>
+      <div id="lista-pesos"></div>
+    </div>
+  </section>
+
+  <!-- ABA FOTO / FALTA -->
+  <section id="aba-foto" class="aba" hidden>
+    <div class="card">
+      <h2>Foto do Planejamento Produtivo</h2>
+      <p class="meta">Envie a foto do planejamento. O app lê <strong>somente as colunas “PEDIDOS CARGA”</strong> (ignora Fábrica, Estoque e Falta Produzir). Você confere e corrige antes de aplicar. A leitura da foto precisa de internet.</p>
+      <label class="btn btn-primario btn-grande btn-arquivo" for="input-foto">📷 Escolher / tirar foto</label>
+      <input id="input-foto" type="file" accept="image/*" capture="environment" hidden>
+      <p id="ocr-status" class="meta" role="status"></p>
+      <details>
+        <summary>Não leu? Colar texto ou lançar previsto manualmente</summary>
+        <label for="texto-planejamento">Colar texto do planejamento</label>
+        <textarea id="texto-planejamento" rows="6" placeholder="Cole aqui o texto da tabela..."></textarea>
+        <button id="btn-ler-texto" class="btn btn-secundario" type="button">Ler texto colado</button>
+        <hr>
+        <h3>Previsto manual (uma carga)</h3>
+        <label for="manual-produto">Produto</label>
+        <select id="manual-produto"></select>
+        <label for="manual-qtd">Quantidade prevista (caixas)</label>
+        <input id="manual-qtd" type="number" min="0" step="1" inputmode="numeric" placeholder="0">
+        <button id="btn-manual-previsto" class="btn btn-secundario" type="button">Aplicar previsto nesta carga</button>
+      </details>
+      <div id="revisao-foto"></div>
+    </div>
+    <div class="card">
+      <h3>Previsto × carregado × falta</h3>
+      <div id="lista-falta-foto"></div>
+    </div>
+  </section>
+
+  <!-- ABA INCIDENTES -->
+  <section id="aba-incidentes" class="aba" hidden>
+    <div class="card">
+      <h2>Incidentes</h2>
+      <label for="inc-hora">Hora</label>
+      <input id="inc-hora" type="time">
+      <label for="inc-responsavel">Responsável</label>
+      <input id="inc-responsavel" type="text">
+      <label for="inc-perdas">Perdas / danos</label>
+      <input id="inc-perdas" type="text" placeholder="Ex.: 2 caixas amassadas">
+      <label for="inc-setor">Setor</label>
+      <input id="inc-setor" type="text" placeholder="Ex.: Expedição">
+      <label for="inc-descricao">Descrição do incidente</label>
+      <textarea id="inc-descricao" rows="3" placeholder="O que aconteceu?"></textarea>
+      <button id="btn-incidente" class="btn btn-primario btn-grande" type="button">Registrar incidente</button>
+      <div id="lista-incidentes"></div>
+    </div>
+  </section>
+
+  <!-- ABA RELATÓRIO / HISTÓRICO -->
+  <section id="aba-relatorio" class="aba" hidden>
+    <div class="card">
+      <h2>Relatório da carga</h2>
+      <p class="meta">Gera o Excel no formato do relatório de carga (abas quantidades, pesos variaveis e incidentes). A geração do Excel precisa de internet na primeira vez. O envio você confirma no WhatsApp/e-mail.</p>
+      <button id="btn-baixar-excel" class="btn btn-primario btn-grande" type="button">⬇️ Baixar relatório Excel</button>
+      <div class="linha-botoes">
+        <button id="btn-compartilhar" class="btn btn-secundario" type="button">Compartilhar arquivo</button>
+        <a id="link-whatsapp" class="btn btn-secundario" href="#" target="_blank" rel="noopener">WhatsApp</a>
+        <a id="link-email" class="btn btn-secundario" href="#">E-mail custos4</a>
+      </div>
+      <p id="relatorio-status" class="meta" role="status"></p>
+    </div>
+    <div class="card">
+      <h2>Histórico de cargas</h2>
+      <div id="lista-historico"></div>
+    </div>
+    <div class="card">
+      <h2>Backup dos dados</h2>
+      <p class="meta">⚠️ Tudo fica só neste navegador. Exporte o backup com frequência e guarde o arquivo.</p>
+      <div class="linha-botoes">
+        <button id="btn-backup" class="btn btn-secundario" type="button">Exportar backup</button>
+        <label class="btn btn-secundario btn-arquivo" for="input-restaurar">Restaurar backup</label>
+        <input id="input-restaurar" type="file" accept="application/json,.json" hidden>
+      </div>
+      <hr>
+      <button id="btn-trocar-responsavel" class="btn btn-secundario" type="button">Trocar responsável</button>
+    </div>
+  </section>
+</main>
+
+<nav id="nav-abas" class="nav-abas" hidden aria-label="Abas do aplicativo">
+  <button type="button" data-aba="carga" class="ativa">🚚<span>Carga</span></button>
+  <button type="button" data-aba="produtos">📦<span>Produtos</span></button>
+  <button type="button" data-aba="pesos">⚖️<span>Pesos</span></button>
+  <button type="button" data-aba="foto">📷<span>Foto/Falta</span></button>
+  <button type="button" data-aba="incidentes">⚠️<span>Incidentes</span></button>
+  <button type="button" data-aba="relatorio">📊<span>Relatório</span></button>
+</nav>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
