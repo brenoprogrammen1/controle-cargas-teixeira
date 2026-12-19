@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
 <body>
 <header class="topo">
@@ -40,7 +42,7 @@
     <div id="lista-cargas" class="lista-cargas"></div>
     <div class="linha-botoes">
       <button id="btn-nova-carga" class="btn btn-secundario" type="button">+ Nova carga manual</button>
-      <button id="btn-foto-inicio" class="btn btn-secundario" type="button">📷 Foto do planejamento</button>
+      <button id="btn-foto-inicio" class="btn btn-secundario" type="button">📷 Planejamento (foto/PDF/Excel)</button>
     </div>
     <p id="aviso-bloqueio" class="aviso-bloqueio" hidden></p>
   </section>
@@ -93,9 +95,13 @@
   <!-- ABA FOTO / FALTA -->
   <section id="aba-foto" class="aba" hidden>
     <div class="card">
-      <h2>Foto do Planejamento Produtivo</h2>
-      <p class="meta">Envie a foto do planejamento. O app lê <strong>somente as colunas “PEDIDOS CARGA”</strong> (ignora Fábrica, Estoque e Falta Produzir). Você confere e corrige antes de aplicar. A leitura da foto precisa de internet.</p>
-      <label class="btn btn-primario btn-grande btn-arquivo" for="input-foto">📷 Escolher / tirar foto</label>
+      <h2>Planejamento Produtivo — foto, PDF ou Excel</h2>
+      <p class="meta">Suba o arquivo do planejamento em <strong>foto, PDF ou planilha Excel</strong> (.xlsx, .xls ou .csv). O app lê <strong>somente as colunas “PEDIDOS CARGA”</strong> (ignora Fábrica, Estoque e Falta Produzir). Você confere e corrige antes de aplicar. A leitura de foto/PDF/Excel precisa de internet.</p>
+      <label class="btn btn-primario btn-grande btn-arquivo" for="input-planejamento">📁 Subir foto, PDF ou Excel do planejamento</label>
+      <input id="input-planejamento" type="file" accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv" hidden>
+      <div class="linha-botoes">
+        <label class="btn btn-secundario btn-arquivo" for="input-foto">📷 Tirar foto agora</label>
+      </div>
       <input id="input-foto" type="file" accept="image/*" capture="environment" hidden>
       <p id="ocr-status" class="meta" role="status"></p>
       <details>
@@ -142,7 +148,7 @@
   <section id="aba-relatorio" class="aba" hidden>
     <div class="card">
       <h2>Relatório da carga</h2>
-      <p class="meta">Gera o Excel no formato do relatório de carga (abas quantidades, pesos variaveis e incidentes). A geração do Excel precisa de internet na primeira vez. O envio você confirma no WhatsApp/e-mail.</p>
+      <p class="meta">Gera o relatório em Excel com visual profissional em vermelho e branco (abas quantidades, pesos variaveis e incidentes). A geração do Excel precisa de internet na primeira vez. O envio você confirma no WhatsApp/e-mail.</p>
       <button id="btn-baixar-excel" class="btn btn-primario btn-grande" type="button">⬇️ Baixar relatório Excel</button>
       <div class="linha-botoes">
         <button id="btn-compartilhar" class="btn btn-secundario" type="button">Compartilhar arquivo</button>

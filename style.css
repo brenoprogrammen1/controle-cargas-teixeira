@@ -103,3 +103,4 @@ details{margin-top:16px} summary{font-weight:700;cursor:pointer;padding:8px 0}
 hr{border:0;border-top:1px solid var(--borda);margin:18px 0}
 .vazio{color:var(--muted);text-align:center;padding:18px 8px}
 @media (max-width:420px){.resumo-item strong{font-size:23px}.stepper input{width:56px}.stepper button{width:44px;height:46px}}
+.revisao-linha select{flex:1;min-width:0;font-size:15px;padding:10px}

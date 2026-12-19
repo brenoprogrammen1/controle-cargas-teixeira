@@ -57,7 +57,7 @@ PESOS_VARIAVEIS.forEach(p => { VARIAVEL_POR_CATALOGO[p.catalogo] = p; });
 
 const CHAVE = "controleCargasTeixeira.v1";
 const EMAIL_RELATORIO = "custos4@teixeira.com.br";
-let revisaoPendente = null; // {cargas:[{numero, itens:{produto:qtd}}]}
+let revisaoPendente = null; // {cargas:[{numero, itens:{produto:qtd}}], naoReconhecidos:[], origem:""}
 
 function novoId(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
 function agoraISO(){ return new Date().toISOString(); }
@@ -214,15 +214,15 @@ function detectarQtdCargas(texto){
   const mencoes = (norm.match(/PEDIDOS CARGA/g) || []).length;
   return mencoes > 0 ? mencoes : 1;
 }
-function parsePlanejamentoText(texto){
+function parsePlanejamentoText(texto, origem){
   const qtdCargas = Math.max(1, Math.min(9, detectarQtdCargas(texto)));
   const cargas = Array.from({length:qtdCargas}, (_,i)=>({ numero:i+1, itens:{} }));
+  const naoReconhecidos = [];
   const linhas = String(texto||"").split(/\r?\n/);
   linhas.forEach(linha => {
     if(!linha.trim()) return;
     if(/PEDIDOS CARGA|FALTA PRODUZIR|PLANEJAMENTO|CODIGO/.test(normalizar(linha)) && !/\b99\d{4}\b/.test(linha)) return;
     const produto = casarProduto(linha);
-    if(!produto) return;
     const tokens = linha.trim().split(/\s+/);
     const finais = [];
     for(let i=tokens.length-1;i>=0;i--){
@@ -240,11 +240,165 @@ function parsePlanejamentoText(texto){
       pedidos = finais.slice(2, 2+qtdCargas);
     }
     if(!pedidos) return;
+    if(!produto){
+      const valores = {};
+      pedidos.forEach((qtd, idx) => { if(qtd > 0) valores[idx+1] = qtd; });
+      if(Object.keys(valores).length)
+        naoReconhecidos.push({ codigo:(linha.match(/\b(99\d{4})\b/)||[])[1]||"",
+          produto:linha.trim().slice(0,90), valores });
+      return;
+    }
     pedidos.forEach((qtd, idx) => {
       if(qtd > 0) cargas[idx].itens[produto] = (cargas[idx].itens[produto]||0) + qtd;
     });
   });
-  return { qtdCargas, cargas: cargas.filter(c => Object.keys(c.itens).length) };
+  return { qtdCargas, origem: origem||"texto/foto", naoReconhecidos,
+    cargas: cargas.filter(c => Object.keys(c.itens).length) };
+}
+
+/* Linhas estruturadas (Excel/CSV): usa SOMENTE colunas PEDIDOS CARGA N. */
+function numeroCelula(v){
+  if(v == null || v === "") return 0;
+  const n = Number(String(v).replace(/\./g,"").replace(",",".").replace(/[^0-9.-]/g,""));
+  return isFinite(n) ? Math.round(n) : 0;
+}
+function parsePlanejamentoRows(linhas, origem){
+  let mapa = null; // {codigo, produto, pedidos:{numero:coluna}}
+  const porNumero = {}; const naoReconhecidos = [];
+  (linhas||[]).forEach(linha => {
+    if(!Array.isArray(linha)) return;
+    const norm = linha.map(c => normalizar(c));
+    const colsPedidos = {};
+    norm.forEach((c,i) => {
+      const m = c.match(/PEDIDOS CARGA\s*(\d+)/);
+      if(m) colsPedidos[Number(m[1])] = i;
+    });
+    if(Object.keys(colsPedidos).length && norm.some(c => c.includes("PRODUTO"))){
+      mapa = { codigo: norm.findIndex(c => c.includes("CODIGO")),
+               produto: norm.findIndex(c => c.includes("PRODUTO")),
+               pedidos: colsPedidos };
+      return;
+    }
+    if(!mapa) return;
+    const codigo = mapa.codigo >= 0 ? String(linha[mapa.codigo]==null?"":linha[mapa.codigo]).trim() : "";
+    const nome = mapa.produto >= 0 ? String(linha[mapa.produto]==null?"":linha[mapa.produto]).trim() : "";
+    if(!codigo && !nome) return;
+    if(/^(CODIGO|PRODUTO)$/.test(normalizar(nome))) return;
+    const valores = {};
+    Object.entries(mapa.pedidos).forEach(([numero,col]) => {
+      const qtd = numeroCelula(linha[col]);
+      if(qtd > 0) valores[Number(numero)] = qtd;
+    });
+    if(!Object.keys(valores).length) return;
+    const produto = (codigo && CODIGO_PARA_CATALOGO[codigo]) || casarProduto(codigo + " " + nome);
+    if(!produto){ naoReconhecidos.push({ codigo, produto:nome||codigo, valores }); return; }
+    Object.entries(valores).forEach(([numero,qtd]) => {
+      const n = Number(numero);
+      if(!porNumero[n]) porNumero[n] = { numero:n, itens:{} };
+      porNumero[n].itens[produto] = (porNumero[n].itens[produto]||0) + qtd;
+    });
+  });
+  const cargas = Object.values(porNumero).sort((a,b)=>a.numero-b.numero);
+  return { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
+    origem: origem||"planilha Excel", naoReconhecidos, cargas,
+    temColunasPedidos: !!mapa };
+}
+function mesclarRevisoes(lista, origem){
+  const porNumero = {}; const naoReconhecidos = []; let temColunas = false;
+  lista.forEach(r => {
+    if(r.temColunasPedidos) temColunas = true;
+    (r.naoReconhecidos||[]).forEach(x => naoReconhecidos.push(x));
+    (r.cargas||[]).forEach(cg => {
+      if(!porNumero[cg.numero]) porNumero[cg.numero] = { numero:cg.numero, itens:{} };
+      Object.entries(cg.itens).forEach(([p,q]) => {
+        porNumero[cg.numero].itens[p] = (porNumero[cg.numero].itens[p]||0) + Number(q||0);
+      });
+    });
+  });
+  const cargas = Object.values(porNumero).sort((a,b)=>a.numero-b.numero);
+  return { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
+    origem, naoReconhecidos, cargas, temColunasPedidos: temColunas };
+}
+function parsePlanejamentoWorkbook(wb, origem){
+  if(typeof XLSX === "undefined")
+    throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
+  const revisoes = (wb.SheetNames||[]).map(nomeAba => {
+    const linhas = XLSX.utils.sheet_to_json(wb.Sheets[nomeAba], {header:1, raw:true, defval:""});
+    return parsePlanejamentoRows(linhas, origem);
+  });
+  return mesclarRevisoes(revisoes, origem);
+}
+async function lerArquivoExcel(arquivo){
+  if(typeof XLSX === "undefined")
+    throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo, ou lance o previsto manualmente.");
+  const buffer = await arquivo.arrayBuffer();
+  let wb;
+  try{ wb = XLSX.read(buffer, {type:"array"}); }
+  catch(err){ throw new Error("Arquivo de planilha inválido ou corrompido. Confira o arquivo ou lance o previsto manualmente."); }
+  const revisao = parsePlanejamentoWorkbook(wb, "planilha Excel (" + arquivo.name + ")");
+  if(!revisao.temColunasPedidos)
+    throw new Error("Não encontrei colunas “PEDIDOS CARGA” nessa planilha. Confira se é o Planejamento Produtivo ou lance o previsto manualmente.");
+  return revisao;
+}
+async function lerArquivoPdf(arquivo){
+  if(typeof pdfjsLib === "undefined")
+    throw new Error("Leitor de PDF não carregou. Verifique a internet e tente de novo, ou envie foto/lance manualmente.");
+  try{
+    if(!pdfjsLib.GlobalWorkerOptions.workerSrc)
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    const buffer = await arquivo.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({data:buffer}).promise;
+    let texto = "";
+    for(let p=1;p<=pdf.numPages;p++){
+      const pagina = await pdf.getPage(p);
+      const conteudo = await pagina.getTextContent();
+      const linhasMap = {};
+      conteudo.items.forEach(item => {
+        const y = Math.round(item.transform[5]);
+        const chave = Object.keys(linhasMap).find(k => Math.abs(Number(k)-y) <= 2) || String(y);
+        if(!linhasMap[chave]) linhasMap[chave] = [];
+        linhasMap[chave].push({x:item.transform[4], str:item.str});
+      });
+      Object.keys(linhasMap).sort((a,b)=>Number(b)-Number(a)).forEach(k => {
+        texto += linhasMap[k].sort((a,b)=>a.x-b.x).map(i=>i.str).join(" ") + "\n";
+      });
+    }
+    if(texto.replace(/\s/g,"").length < 40)
+      throw new Error("sem-texto");
+    const revisao = parsePlanejamentoText(texto, "PDF (" + arquivo.name + ")");
+    if(!revisao.cargas.length && !(revisao.naoReconhecidos||[]).length)
+      throw new Error("sem-pedidos");
+    return revisao;
+  }catch(err){
+    if(err && err.message === "sem-texto")
+      throw new Error("Esse PDF parece escaneado (sem texto). Envie uma foto do planejamento para leitura OCR ou lance o previsto manualmente.");
+    if(err && err.message === "sem-pedidos")
+      throw new Error("Não encontrei quantidades de “PEDIDOS CARGA” nesse PDF. Confira se é o Planejamento Produtivo, envie foto ou lance manualmente.");
+    throw new Error("Não consegui ler esse PDF. Confira o arquivo, envie foto ou lance o previsto manualmente.");
+  }
+}
+async function lerArquivoPlanejamento(arquivo){
+  const status = $("ocr-status");
+  const nome = (arquivo.name||"").toLowerCase();
+  try{
+    if(arquivo.type && arquivo.type.startsWith("image/")){ await lerFoto(arquivo); return; }
+    if(arquivo.type === "application/pdf" || nome.endsWith(".pdf")){
+      status.textContent = "Lendo o PDF do planejamento...";
+      const revisao = await lerArquivoPdf(arquivo);
+      status.textContent = "PDF lido. Confira os valores abaixo antes de aplicar.";
+      mostrarRevisao(revisao); return;
+    }
+    if(/\.(xlsx|xls|csv)$/.test(nome) || /spreadsheet|excel|csv/.test(arquivo.type||"")){
+      status.textContent = "Lendo a planilha do planejamento...";
+      const revisao = await lerArquivoExcel(arquivo);
+      status.textContent = "Planilha lida. Confira os valores abaixo antes de aplicar.";
+      mostrarRevisao(revisao); return;
+    }
+    status.textContent = "Formato não reconhecido. Envie foto, PDF ou planilha Excel (.xlsx, .xls, .csv) do planejamento.";
+  }catch(err){
+    status.textContent = err.message || "Não consegui ler esse arquivo. Tente foto ou lançamento manual.";
+  }
 }
 function criarCargasDoPlanejamento(revisao){
   const grupoId = novoId();
@@ -319,9 +473,128 @@ function gerarWorkbook(c){
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dados.incidentes), "incidentes");
   return wb;
 }
-function baixarExcel(c){
-  const wb = gerarWorkbook(c);
-  XLSX.writeFile(wb, nomeArquivoExcel(c));
+/* Relatório profissional (ExcelJS): vermelho/branco, título, cabeçalhos,
+   linhas alternadas, bordas, totais, larguras, freeze, filtro e impressão. */
+const COR_VERMELHO = "C8102E", COR_VERMELHO_ESCURO = "8F0B21";
+function estiloCelula(cell, opcoes){
+  const o = opcoes||{};
+  cell.font = { name:"Calibri", size:o.tamanho||11, bold:!!o.negrito,
+    color:{argb:"FF"+(o.corFonte||"1A1A1A")} };
+  if(o.fundo) cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:"FF"+o.fundo} };
+  cell.alignment = { horizontal:o.alinhamento||"left", vertical:"center",
+    wrapText:o.quebra!==false };
+  const borda = { style:"thin", color:{argb:"FFD9D9D9"} };
+  cell.border = { top:o.bordaTopo?{style:"medium",color:{argb:"FF"+COR_VERMELHO}}:borda,
+    left:borda, right:borda, bottom:borda };
+  if(o.formato) cell.numFmt = o.formato;
+}
+function montarAbaRelatorio(wb, nomeAba, dados, config){
+  const ws = wb.addWorksheet(nomeAba);
+  const nCol = config.larguras.length;
+  const ultimaCol = String.fromCharCode(64+nCol);
+  ws.columns = config.larguras.map(w => ({width:w}));
+  ws.mergeCells("A1:"+ultimaCol+"1");
+  const titulo = ws.getCell("A1");
+  titulo.value = "RELATORIO DE CARGA";
+  estiloCelula(titulo, {tamanho:16, negrito:true, corFonte:"FFFFFF", fundo:COR_VERMELHO, alinhamento:"center"});
+  ws.getRow(1).height = 28;
+  ws.mergeCells("A2:"+ultimaCol+"2");
+  const sub = ws.getCell("A2");
+  sub.value = config.subtitulo;
+  estiloCelula(sub, {tamanho:11, negrito:true, corFonte:"FFFFFF", fundo:COR_VERMELHO_ESCURO, alinhamento:"center"});
+  ws.getRow(2).height = 20;
+  ws.mergeCells("A3:"+ultimaCol+"3");
+  const info = ws.getCell("A3");
+  info.value = config.info;
+  estiloCelula(info, {tamanho:10, fundo:"FCE8EC", alinhamento:"center"});
+  ws.getRow(3).height = 18;
+  const linhaCab = 4;
+  const cabecalho = dados[config.indiceCabecalho];
+  cabecalho.forEach((valor,i) => {
+    const cell = ws.getCell(linhaCab, i+1);
+    cell.value = String(valor||"").toUpperCase();
+    estiloCelula(cell, {negrito:true, corFonte:"FFFFFF", fundo:COR_VERMELHO, alinhamento:"center"});
+  });
+  ws.getRow(linhaCab).height = 24;
+  let linha = linhaCab;
+  dados.slice(config.indiceCabecalho+1).forEach((valores, idx) => {
+    linha++;
+    const ehTotal = /TOTAL/.test(String(valores[0]||""));
+    valores.forEach((valor,i) => {
+      const cell = ws.getCell(linha, i+1);
+      cell.value = valor;
+      estiloCelula(cell, {
+        negrito: ehTotal,
+        fundo: ehTotal ? "FCE8EC" : (idx%2 ? "FFF5F5" : "FFFFFF"),
+        alinhamento: (config.alinhamentos && config.alinhamentos[i]) || (typeof valor==="number" ? "center" : "left"),
+        formato: config.formatos && config.formatos[i],
+        bordaTopo: ehTotal
+      });
+    });
+    ws.getRow(linha).height = 18;
+  });
+  ws.views = [{ state:"frozen", ySplit: linhaCab }];
+  if(linha > linhaCab)
+    ws.autoFilter = { from:{row:linhaCab,column:1}, to:{row:linha,column:nCol} };
+  ws.pageSetup = { orientation:"landscape", paperSize:9, fitToPage:true,
+    fitToWidth:1, fitToHeight:0,
+    margins:{left:0.35,right:0.35,top:0.5,bottom:0.5,header:0.25,footer:0.25} };
+  ws.sheetProperties = { pageSetUpPr: { fitToPage: true } };
+  ws.pageSetup.printTitlesRow = linhaCab + ":" + linhaCab;
+  ws.headerFooter.oddHeader = "&C&\"Calibri,Bold\"RELATORIO DE CARGA - Teixeira";
+  ws.headerFooter.oddFooter = "&CPágina &P de &N";
+  return ws;
+}
+async function gerarRelatorioExcelJS(c){
+  if(typeof ExcelJS === "undefined") throw new Error("sem-exceljs");
+  const dados = dadosExcel(c);
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Controle de Cargas — Teixeira";
+  wb.created = new Date();
+  const infoBase = c.rotulo + "  •  Placa: " + (c.placa||"-") + "  •  Motorista: " +
+    (c.motorista||"-") + "  •  Destino: " + (c.destino||"-");
+  const infoResp = "Responsável: " + (c.responsavel||estado.responsavel||"-") +
+    "  •  Data/hora: " + fmtDataHora(c.criadoEm) +
+    (c.finalizadaEm ? "  •  Finalizada em: " + fmtDataHora(c.finalizadaEm) : "");
+  montarAbaRelatorio(wb, "quantidades", dados.quantidades, {
+    subtitulo: infoBase, info: infoResp, indiceCabecalho: 3,
+    larguras:[46,17,13,18,11,11,13,20,20],
+    formatos:[null,null,"#,##0",null,"#,##0","#,##0",null,null,null]
+  });
+  montarAbaRelatorio(wb, "pesos variaveis", dados.pesos, {
+    subtitulo: "Pesos Variáveis — peso de cada caixa  •  " + infoBase, info: infoResp,
+    indiceCabecalho: 0, larguras:[48,12,10,14,17,20,14,13],
+    formatos:[null,null,"#,##0","#,##0.000",null,null,null,null]
+  });
+  montarAbaRelatorio(wb, "incidentes", dados.incidentes, {
+    subtitulo: "Incidentes  •  " + infoBase, info: infoResp,
+    indiceCabecalho: 0, larguras:[46,24,17,20,20,14,13], formatos:[]
+  });
+  return wb;
+}
+async function gerarArquivoExcel(c){
+  try{
+    const wb = await gerarRelatorioExcelJS(c);
+    const buffer = await wb.xlsx.writeBuffer();
+    return { dados:buffer, nome:nomeArquivoExcel(c), estilizado:true };
+  }catch(err){
+    if(typeof XLSX === "undefined")
+      throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
+    const wb = gerarWorkbook(c);
+    return { dados:XLSX.write(wb,{bookType:"xlsx",type:"array"}),
+      nome:nomeArquivoExcel(c), estilizado:false };
+  }
+}
+async function baixarExcel(c){
+  const arquivo = await gerarArquivoExcel(c);
+  const blob = new Blob([arquivo.dados],
+    {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = arquivo.nome;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+  return arquivo;
 }
 function resumoTexto(c){
   const t = totais(c);
@@ -584,9 +857,9 @@ function renderRelatorio(c){
     }
     estado.selecionadaId = b.dataset.reabrir; salvar(); render(); mostrarAba("carga");
   }));
-  document.querySelectorAll("[data-excel]").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("[data-excel]").forEach(b => b.addEventListener("click", async () => {
     const x = estado.cargas.find(y => y.id === b.dataset.excel);
-    try{ baixarExcel(x); toast("Excel baixado."); }
+    try{ await baixarExcel(x); toast("Excel baixado."); }
     catch(err){ toast(err.message); }
   }));
 }
@@ -595,12 +868,25 @@ function renderRelatorio(c){
 function mostrarRevisao(revisao){
   revisaoPendente = revisao;
   const caixa = $("revisao-foto");
-  if(!revisao || !revisao.cargas.length){
-    caixa.innerHTML = '<p class="aviso-bloqueio">Não consegui ler quantidades de “Pedidos Carga” nessa foto/texto. Tente uma foto mais reta e nítida, cole o texto ou lance o previsto manualmente acima.</p>';
+  const naoRec = (revisao && revisao.naoReconhecidos) || [];
+  if(!revisao || (!revisao.cargas.length && !naoRec.length)){
+    caixa.innerHTML = '<p class="aviso-bloqueio">Não consegui ler quantidades de “Pedidos Carga” nesse arquivo. Tente foto mais reta e nítida, PDF/planilha do Planejamento Produtivo, cole o texto ou lance o previsto manualmente acima.</p>';
     return;
   }
+  const opcoesProduto = '<option value="">Ignorar este item</option>' +
+    PRODUTOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
+  const blocoNaoRec = naoRec.length
+    ? '<div class="revisao-carga"><h3>Itens não reconhecidos no catálogo</h3>' +
+      '<p class="meta">Escolha o produto correspondente ou deixe em “Ignorar este item”.</p>' +
+      naoRec.map((item,i) =>
+        '<div class="revisao-linha"><span>' + esc((item.codigo?item.codigo+" ":"") + item.produto) +
+        " — " + Object.entries(item.valores).map(([n,q])=>"Carga "+n+": "+q+" cx").join(", ") + "</span>" +
+        '<select data-nao-reconhecido="' + i + '" aria-label="Produto correspondente">' + opcoesProduto + "</select></div>"
+      ).join("") + "</div>"
+    : "";
   caixa.innerHTML = "<h3>Confira antes de aplicar</h3>" +
-    '<p class="meta">Só foram lidas as colunas PEDIDOS CARGA. Corrija qualquer valor (0 remove o item). Cada carga vira um carregamento separado, sem reaproveitar saldo.</p>' +
+    '<p class="meta">Origem: ' + esc(revisao.origem||"foto/texto") +
+    '. Só foram lidas as colunas PEDIDOS CARGA. Corrija qualquer valor (0 remove o item). Cada carga vira um carregamento separado, sem reaproveitar saldo.</p>' +
     revisao.cargas.map((cg,ci) =>
       '<div class="revisao-carga"><h3>Carga ' + cg.numero + "</h3>" +
       Object.entries(cg.itens).sort().map(([p,q]) =>
@@ -608,7 +894,7 @@ function mostrarRevisao(revisao){
         '<input type="number" min="0" step="1" inputmode="numeric" value="' + q +
         '" data-revisao="' + ci + "|" + esc(p) + '" aria-label="Previsto de ' + esc(p) + ' na Carga ' + cg.numero + '"> cx</div>'
       ).join("") + "</div>"
-    ).join("") +
+    ).join("") + blocoNaoRec +
     '<button id="btn-aplicar-revisao" class="btn btn-primario btn-grande" type="button">Aplicar e criar carga(s)</button>' +
     '<button id="btn-cancelar-revisao" class="btn btn-secundario btn-grande" type="button">Cancelar</button>';
   $("btn-aplicar-revisao").addEventListener("click", () => {
@@ -618,6 +904,16 @@ function mostrarRevisao(revisao){
       const produto = inp.dataset.revisao.slice(corte+1);
       revisaoPendente.cargas[ci].itens[produto] = Math.max(0, Math.floor(Number(inp.value)||0));
     });
+    document.querySelectorAll("[data-nao-reconhecido]").forEach(sel => {
+      const item = (revisaoPendente.naoReconhecidos||[])[Number(sel.dataset.naoReconhecido)];
+      if(!item || !sel.value) return;
+      Object.entries(item.valores).forEach(([numero,qtd]) => {
+        let cg = revisaoPendente.cargas.find(x => x.numero === Number(numero));
+        if(!cg){ cg = {numero:Number(numero), itens:{}}; revisaoPendente.cargas.push(cg); }
+        cg.itens[sel.value] = (cg.itens[sel.value]||0) + Number(qtd||0);
+      });
+    });
+    revisaoPendente.cargas.sort((a,b)=>a.numero-b.numero);
     const criadas = criarCargasDoPlanejamento(revisaoPendente);
     revisaoPendente = null; caixa.innerHTML = "";
     render(); mostrarAba("carga");
@@ -626,7 +922,7 @@ function mostrarRevisao(revisao){
   $("btn-cancelar-revisao").addEventListener("click", () => {
     revisaoPendente = null; caixa.innerHTML = ""; toast("Leitura cancelada.");
   });
-  caixa.scrollIntoView({behavior:"smooth"});
+  if(caixa.scrollIntoView) caixa.scrollIntoView({behavior:"smooth"});
 }
 async function lerFoto(arquivo){
   const status = $("ocr-status");
@@ -701,7 +997,7 @@ function ligarEventos(){
     estado.cargas.push(c); estado.selecionadaId = c.id; salvar(); render(); mostrarAba("carga");
     toast("Nova carga criada. Informe placa e motorista.");
   });
-  $("btn-foto-inicio").addEventListener("click", () => { mostrarAba("foto"); $("input-foto").click(); });
+  $("btn-foto-inicio").addEventListener("click", () => { mostrarAba("foto"); $("input-planejamento").click(); });
   [["input-placa","placa"],["input-motorista","motorista"],["input-destino","destino"]].forEach(([id,campo])=>{
     $(id).addEventListener("input", e => {
       const c = cargaSelecionada(); if(!c) return;
@@ -712,19 +1008,23 @@ function ligarEventos(){
     });
     $(id).addEventListener("change", render);
   });
-  $("btn-finalizar").addEventListener("click", () => {
+  $("btn-finalizar").addEventListener("click", async () => {
     const c = cargaSelecionada();
     if(bloqueio(c)){ toast("Complete ou finalize a carga anterior primeiro."); return; }
     if(!finalizarCarga(c, true)) return;
     render();
-    try{ baixarExcel(c); toast("Carga finalizada! Relatório Excel baixado."); }
+    try{ await baixarExcel(c); toast("Carga finalizada! Relatório Excel baixado."); }
     catch(err){ toast("Carga finalizada. " + err.message); }
     mostrarAba("relatorio");
   });
   $("busca-produto").addEventListener("input", render);
   $("check-so-previstos").addEventListener("change", render);
   $("input-foto").addEventListener("change", e => {
-    if(e.target.files && e.target.files[0]) lerFoto(e.target.files[0]);
+    if(e.target.files && e.target.files[0]) lerArquivoPlanejamento(e.target.files[0]);
+    e.target.value = "";
+  });
+  $("input-planejamento").addEventListener("change", e => {
+    if(e.target.files && e.target.files[0]) lerArquivoPlanejamento(e.target.files[0]);
     e.target.value = "";
   });
   $("btn-ler-texto").addEventListener("click", () => {
@@ -755,21 +1055,25 @@ function ligarEventos(){
     $("inc-descricao").value = ""; $("inc-perdas").value = "";
     render(); mostrarAba("incidentes"); toast("Incidente registrado nesta carga.");
   });
-  $("btn-baixar-excel").addEventListener("click", () => {
-    try{ baixarExcel(cargaSelecionada()); $("relatorio-status").textContent = "Excel baixado. Anexe o arquivo no WhatsApp/e-mail."; }
+  $("btn-baixar-excel").addEventListener("click", async () => {
+    try{
+      const arq = await baixarExcel(cargaSelecionada());
+      $("relatorio-status").textContent = arq.estilizado
+        ? "Excel profissional baixado. Anexe o arquivo no WhatsApp/e-mail."
+        : "Excel baixado sem os estilos (biblioteca de estilos não carregou). Anexe o arquivo no WhatsApp/e-mail.";
+    }
     catch(err){ $("relatorio-status").textContent = err.message; }
   });
   $("btn-compartilhar").addEventListener("click", async () => {
     const c = cargaSelecionada();
     try{
-      const wb = gerarWorkbook(c);
-      const dados = XLSX.write(wb, {bookType:"xlsx", type:"array"});
-      const arquivo = new File([dados], nomeArquivoExcel(c),
+      const gerado = await gerarArquivoExcel(c);
+      const arquivo = new File([gerado.dados], gerado.nome,
         {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
       if(navigator.canShare && navigator.canShare({files:[arquivo]})){
         await navigator.share({files:[arquivo], title:"Relatório de Carga", text:resumoTexto(c)});
       } else {
-        baixarExcel(c);
+        await baixarExcel(c);
         $("relatorio-status").textContent = "Compartilhamento de arquivo não disponível neste aparelho; Excel baixado para anexar manualmente.";
       }
     }catch(err){
@@ -808,10 +1112,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
 /* Exposto para testes locais automatizados. */
 window.__controleCargas = {
-  PRODUTOS, PESOS_VARIAVEIS, parsePlanejamentoText, criarCargasDoPlanejamento,
+  PRODUTOS, PESOS_VARIAVEIS, parsePlanejamentoText, parsePlanejamentoRows,
+  parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
+  criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
   adicionarPeso, removerPeso, dadosExcel, resumoTexto, finalizarCarga, pendencias,
   bloqueio, cargaCompleta, totais, novaCarga,
   get estado(){ return estado; },
   set estado(v){ estado = v; },
-  salvar, render, mostrarAba
+  salvar, render, mostrarAba, mostrarRevisao
 };
