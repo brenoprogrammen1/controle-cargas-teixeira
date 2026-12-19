@@ -19,7 +19,8 @@ Aplicativo web (GitHub Pages) para controle de carregamento de cargas: produtos 
 5. Conte as caixas na aba **Produtos** (busca + botões grandes de +/−).
 6. Na aba **Pesos Variáveis**, digite o peso de **cada caixa** e toque em **+ Adicionar caixa**. Cada peso fica guardado um por um; registrar um peso novo não apaga os anteriores. Dá para corrigir ou remover um peso individual.
 7. Registre **incidentes** com hora, responsável, perdas e setor.
-8. Toque em **✅ FINALIZAR CARGA** na aba Carga. O app avisa pendências, gera o **relatório em Excel profissional em vermelho e branco** (título, cabeçalho com placa/motorista/responsável/data, tabelas formatadas e prontas para imprimir; abas `quantidades`, `pesos variaveis` com os pesos um por um e `incidentes`) e oferece compartilhar o arquivo e enviar o resumo pelo WhatsApp e para **custos4@teixeira.com.br** (o envio você confirma no aplicativo de mensagens/e-mail).
+8. **Excluir carga:** na aba Carga (ou no Histórico, na aba Relatório), toque em **🗑️ Excluir carga** para apagar uma carga errada ou de teste deste aparelho. O app mostra um resumo e pede confirmação; a exclusão é definitiva neste aparelho e apaga lançamentos, pesos e incidentes daquela carga. As outras cargas não são afetadas — se a excluída era a anterior pendente, a carga seguinte é liberada.
+9. Toque em **✅ FINALIZAR CARGA** na aba Carga. O app avisa pendências, gera o **relatório em Excel profissional em vermelho e branco** (título, cabeçalho com placa/motorista/responsável/data, tabelas formatadas e prontas para imprimir; abas `quantidades`, `pesos variaveis` com os pesos um por um e `incidentes`) e oferece compartilhar o arquivo e enviar o resumo pelo WhatsApp e para **custos4@teixeira.com.br** (o envio você confirma no aplicativo de mensagens/e-mail).
 
 ## Avisos importantes
 

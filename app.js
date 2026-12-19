@@ -131,6 +131,38 @@ function bloqueio(c){
 }
 function podeLancar(c){ return !!c && c.status !== "finalizada" && !bloqueio(c); }
 
+/* Excluir carga: remove so aquela carga (lancamentos, pesos e incidentes vao junto,
+   pois ficam dentro do objeto da carga). Outras cargas e saldos nao sao afetados;
+   a regra sequencial e recalculada no render (excluir a anterior pendente libera a posterior). */
+function resumoExclusao(c){
+  const t = totais(c);
+  const qtdPesos = Object.values(c.pesos||{}).reduce((n,l)=>n+(Array.isArray(l)?l.length:0),0);
+  const linhas = [
+    "Excluir a " + c.rotulo + (c.status==="finalizada" ? " (finalizada)" : "") + "?",
+    "",
+    "Placa: " + (c.placa||"-") + " · Motorista: " + (c.motorista||"-") +
+      (c.destino ? " · Destino: " + c.destino : ""),
+    "Caixas: " + t.carregado + " carregada(s) de " + t.previsto + " prevista(s) (falta " + t.falta + ")",
+    "Pesos registrados: " + qtdPesos + " · Incidentes: " + (c.incidentes||[]).length,
+    "",
+    "A exclusão é definitiva neste aparelho e apaga os lançamentos, pesos e incidentes desta carga. As outras cargas não são afetadas."
+  ];
+  return linhas.join("\n");
+}
+function excluirCarga(id, confirmar){
+  const indice = estado.cargas.findIndex(c => c.id === id);
+  if(indice < 0) return false;
+  const c = estado.cargas[indice];
+  if(confirmar !== false && !confirm(resumoExclusao(c))) return false;
+  estado.cargas.splice(indice,1);
+  if(estado.selecionadaId === id){
+    const proxima = estado.cargas[indice] || estado.cargas[indice-1] || null;
+    estado.selecionadaId = proxima ? proxima.id : null;
+  }
+  salvar();
+  return true;
+}
+
 /* Pesos variáveis: quantidade carregada = nº de pesos registrados (sem divergência). */
 function sincronizarPesos(c){
   PESOS_VARIAVEIS.forEach(p => {
@@ -669,8 +701,26 @@ function render(){
   $("topo-responsavel").textContent = logado ? "Responsável: " + estado.responsavel : "Teixeira";
   if(!logado) return;
   if(!estado.cargas.length){
-    const c = novaCarga({rotulo:"Carga 1"});
-    estado.cargas.push(c); estado.selecionadaId = c.id; salvar();
+    estado.selecionadaId = null;
+    $("lista-cargas").innerHTML = '<p class="vazio">Nenhuma carga neste aparelho ainda. Crie uma carga manual ou suba o Planejamento Produtivo (foto, PDF ou Excel).</p>';
+    $("aviso-bloqueio").hidden = true;
+    $("carga-titulo").textContent = "Nenhuma carga";
+    $("carga-meta").textContent = "Crie uma carga manual ou suba o planejamento para começar.";
+    $("res-previsto").textContent = 0; $("res-carregado").textContent = 0; $("res-falta").textContent = 0;
+    $("barra-progresso").style.width = "0%";
+    ["input-placa","input-motorista","input-destino"].forEach(id => { $(id).value = ""; $(id).disabled = true; });
+    $("btn-finalizar").disabled = true;
+    $("btn-finalizar").textContent = "✅ FINALIZAR CARGA";
+    $("btn-excluir-carga").hidden = true; $("btn-excluir-carga").disabled = true;
+    $("lista-falta").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
+    $("lista-falta-foto").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
+    $("lista-produtos").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
+    $("lista-pesos").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
+    $("lista-incidentes").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
+    $("btn-incidente").disabled = true;
+    $("link-whatsapp").href = "#"; $("link-email").href = "#";
+    $("lista-historico").innerHTML = '<p class="vazio">Nenhuma carga no histórico.</p>';
+    return;
   }
   if(!cargaSelecionada()) estado.selecionadaId = estado.cargas[0].id;
   const c = cargaSelecionada();
@@ -710,6 +760,7 @@ function render(){
     if(document.activeElement !== el) el.value = c[campo] || "";
     el.disabled = !lancavel;
   });
+  $("btn-excluir-carga").hidden = false; $("btn-excluir-carga").disabled = false;
   $("btn-finalizar").disabled = c.status === "finalizada";
   $("btn-finalizar").textContent = c.status === "finalizada" ? "✅ CARGA FINALIZADA" : "✅ FINALIZAR CARGA";
   $("lista-falta").innerHTML = tabelaFalta(c);
@@ -847,7 +898,8 @@ function renderRelatorio(c){
       " · " + t.carregado + "/" + t.previsto + " cx · Resp. " + esc(x.responsavel||"-") + "</p>" +
       '<div class="linha-botoes"><button type="button" class="btn btn-secundario" data-reabrir="' + x.id + '">' +
       (x.status==="finalizada" ? "Reabrir carga" : "Abrir carga") + "</button>" +
-      '<button type="button" class="btn btn-secundario" data-excel="' + x.id + '">Baixar Excel</button></div></div>';
+      '<button type="button" class="btn btn-secundario" data-excel="' + x.id + '">Baixar Excel</button>' +
+      '<button type="button" class="btn btn-secundario btn-excluir-historico" data-excluir="' + x.id + '">🗑️ Excluir carga</button></div></div>';
   }).join("");
   document.querySelectorAll("[data-reabrir]").forEach(b => b.addEventListener("click", () => {
     const x = estado.cargas.find(y => y.id === b.dataset.reabrir);
@@ -861,6 +913,13 @@ function renderRelatorio(c){
     const x = estado.cargas.find(y => y.id === b.dataset.excel);
     try{ await baixarExcel(x); toast("Excel baixado."); }
     catch(err){ toast(err.message); }
+  }));
+  document.querySelectorAll("[data-excluir]").forEach(b => b.addEventListener("click", () => {
+    const x = estado.cargas.find(y => y.id === b.dataset.excluir);
+    if(!x) return;
+    const rotulo = x.rotulo;
+    if(!excluirCarga(x.id, true)) return;
+    render(); mostrarAba("relatorio"); toast(rotulo + " excluída deste aparelho.");
   }));
 }
 
@@ -1017,6 +1076,13 @@ function ligarEventos(){
     catch(err){ toast("Carga finalizada. " + err.message); }
     mostrarAba("relatorio");
   });
+  $("btn-excluir-carga").addEventListener("click", () => {
+    const c = cargaSelecionada();
+    if(!c) return;
+    const rotulo = c.rotulo;
+    if(!excluirCarga(c.id, true)) return;
+    render(); mostrarAba("carga"); toast(rotulo + " excluída deste aparelho.");
+  });
   $("busca-produto").addEventListener("input", render);
   $("check-so-previstos").addEventListener("change", render);
   $("input-foto").addEventListener("change", e => {
@@ -1056,6 +1122,7 @@ function ligarEventos(){
     render(); mostrarAba("incidentes"); toast("Incidente registrado nesta carga.");
   });
   $("btn-baixar-excel").addEventListener("click", async () => {
+    if(!cargaSelecionada()){ $("relatorio-status").textContent = "Nenhuma carga selecionada para gerar o relatório."; return; }
     try{
       const arq = await baixarExcel(cargaSelecionada());
       $("relatorio-status").textContent = arq.estilizado
@@ -1066,6 +1133,7 @@ function ligarEventos(){
   });
   $("btn-compartilhar").addEventListener("click", async () => {
     const c = cargaSelecionada();
+    if(!c){ $("relatorio-status").textContent = "Nenhuma carga selecionada para compartilhar."; return; }
     try{
       const gerado = await gerarArquivoExcel(c);
       const arquivo = new File([gerado.dados], gerado.nome,
@@ -1116,7 +1184,7 @@ window.__controleCargas = {
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
   adicionarPeso, removerPeso, dadosExcel, resumoTexto, finalizarCarga, pendencias,
-  bloqueio, cargaCompleta, totais, novaCarga,
+  bloqueio, cargaCompleta, totais, novaCarga, excluirCarga, resumoExclusao,
   get estado(){ return estado; },
   set estado(v){ estado = v; },
   salvar, render, mostrarAba, mostrarRevisao
