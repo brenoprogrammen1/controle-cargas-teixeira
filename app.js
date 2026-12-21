@@ -258,122 +258,428 @@ Object.assign(CODIGO_PARA_CATALOGO, {
   "991413":"Q PARMESAO CUNHA 180G TEIXEIRA","991700":"Q PROOSDIJ CUNHA 180G RESERVA",
   "991702":"Q PARMESAO CUNHA 180G RESERVA"
 });
-function casarProduto(textoLinha){
-  const norm = normalizar(textoLinha);
-  const codigo = (textoLinha.match(/\b(99\d{4})\b/) || [])[1];
-  if(codigo && CODIGO_PARA_CATALOGO[codigo]) return CODIGO_PARA_CATALOGO[codigo];
-  let melhor = null, melhorNota = 0;
-  const tokensLinha = new Set(norm.split(" "));
-  PRODUTOS.forEach(p => {
-    const tokens = normalizar(p).split(" ").filter(t => t.length > 1);
-    if(!tokens.length) return;
-    const acertos = tokens.filter(t => tokensLinha.has(t)).length;
-    const nota = acertos / tokens.length;
-    if(nota > melhorNota){ melhorNota = nota; melhor = p; }
-  });
-  return melhorNota >= 0.6 ? melhor : null;
+/* Marcador da leitura reforçada do planejamento (foto/PDF/Excel). */
+const MARCADOR_IMPORTACAO = "importacao-planejamento-v2-2026-12-21";
+
+/* Código 99xxxx com confusões típicas de OCR (O/0, l/1, S/5, B/8, Z/2, G/Q/9),
+   inclusive colado no nome ("990022Q. R. ...") ou partido ("990 022"). */
+function extrairCodigo(texto){
+  const t = String(texto||"").toUpperCase();
+  let m = t.match(/(?:^|[^0-9A-Z])([9GQ][9GQ][0-9OIL|SBZ]{4})(?![0-9])/);
+  if(!m){
+    const partido = t.match(/(?:^|[^0-9])(99\d)\s(\d{3})(?![0-9])/);
+    if(partido) return partido[1] + partido[2];
+    return "";
+  }
+  const corrigido = m[1].replace(/[GQ]/g,"9").replace(/O/g,"0")
+    .replace(/[IL|]/g,"1").replace(/S/g,"5").replace(/B/g,"8").replace(/Z/g,"2");
+  return /^\d{6}$/.test(corrigido) ? corrigido : "";
 }
-function detectarQtdCargas(texto){
-  const norm = normalizar(texto);
+
+/* Tokens canônicos do nome do produto: traduz o vocabulário do planejamento
+   para o do catálogo (TIRA=T, SOLTO=S, COM/SEM SAL, C/S, PREM=PREMIUM,
+   24X180G -> 180, 3X5KG -> FORMA 5KG) e descarta ruído (TEIXEIRA, PT, CX, UN).
+   Variantes (T/S, sal, tamanho, marca, tipo) continuam distinguíveis. */
+function tokensProduto(texto){
+  let norm = normalizar(texto);
+  norm = norm.replace(/\bCOM SAL\b/g,"CSAL").replace(/\bSEM SAL\b/g,"SSAL")
+    .replace(/\bC SAL\b/g,"CSAL").replace(/\bS SAL\b/g,"SSAL")
+    .replace(/\bC S\b/g,"CSAL");
+  const tokens = new Set();
+  norm.split(" ").filter(Boolean).forEach(bruto => {
+    let t = bruto;
+    if(["TEIXEIRA","TEIX","TE","PT","CX","UN","UNID","PC","Q","QUEIJO","PADRAO","C"].includes(t)) return;
+    if(t === "TIRA") t = "T";
+    else if(t === "SOLTO") t = "S";
+    else if(t === "PREM") t = "PREMIUM";
+    const dim = t.match(/^(\d+(?:X\d+)+)(KG|G)?$/);
+    if(dim){
+      const partes = dim[1].split("X");
+      tokens.add(dim[1] + (dim[2] === "KG" ? "KG" : ""));
+      tokens.add(partes[partes.length-1] + (dim[2] === "KG" ? "KG" : ""));
+      if(dim[2] === "KG") tokens.add("FORMA");
+      return;
+    }
+    const peso = t.match(/^(\d+)(KG|G)$/);
+    if(peso){
+      tokens.add(peso[1] + (peso[2] === "KG" ? "KG" : ""));
+      if(peso[2] === "KG") tokens.add("FORMA");
+      return;
+    }
+    if(t.length === 1 && t !== "T" && t !== "S" && t !== "R") return;
+    tokens.add(t);
+  });
+  return tokens;
+}
+const TOKENS_CATALOGO = {};
+PRODUTOS.forEach(p => { TOKENS_CATALOGO[p] = tokensProduto(p); });
+/* Palavras que definem a variante: se um lado tem e o outro não (ou tem a
+   oposta), não é o mesmo produto — melhor ir para "não reconhecidos". */
+const TOKENS_VARIANTE = ["CREMOSA","TABLETE","BLOCO","ZERO","POTE","SACHET","GRANEL",
+  "PACK","ESPETO","INDUSTRIAL","MANTEMIX","TRAD","PREMIUM","GROSSO","FINO",
+  "MERCADAO","RESERVA","MESTRE"];
+function gruposTamanho(tokens){
+  const grupos = []; const usados = new Set();
+  tokens.forEach(t => {
+    if(/^\d+(?:X\d+)+KG?$/.test(t)){
+      const partes = t.replace(/KG$/,"").split("X");
+      const unidade = partes[partes.length-1] + (t.endsWith("KG") ? "KG" : "");
+      grupos.push([t, unidade]); usados.add(t); usados.add(unidade);
+    }
+  });
+  tokens.forEach(t => {
+    if(/^\d+(?:KG)?$/.test(t) && !usados.has(t)) grupos.push([t]);
+  });
+  return grupos;
+}
+function casarPorNome(textoNome){
+  const linha = tokensProduto(textoNome);
+  if(!linha.size) return { produto:null, nota:0, segunda:0 };
+  const tsLinha = linha.has("T") ? "T" : (linha.has("S") ? "S" : null);
+  const salLinha = linha.has("CSAL") ? "CSAL" : (linha.has("SSAL") ? "SSAL" : null);
+  const tamanhosLinha = gruposTamanho(linha);
+  let melhor = null, melhorNota = 0, segundaNota = 0;
+  PRODUTOS.forEach(p => {
+    const cat = TOKENS_CATALOGO[p];
+    const tsCat = cat.has("T") ? "T" : (cat.has("S") ? "S" : null);
+    if(tsLinha && tsCat !== tsLinha) return;
+    const salCat = cat.has("CSAL") ? "CSAL" : (cat.has("SSAL") ? "SSAL" : null);
+    if(salLinha && salCat !== salLinha) return;
+    for(const v of TOKENS_VARIANTE){
+      if(linha.has(v) !== cat.has(v)) return;
+    }
+    if(linha.has("CUNHA") && !cat.has("CUNHA")) return;
+    if(linha.has("FORMA") && !cat.has("FORMA")) return;
+    /* Tamanho informado na linha precisa existir no candidato
+       (24X180 casa com 180; 18X280 não casa com 350 nem com "sem peso"). */
+    for(const grupo of tamanhosLinha){
+      if(!grupo.some(t => cat.has(t))) return;
+    }
+    let acertos = 0;
+    linha.forEach(t => { if(cat.has(t)) acertos++; });
+    const nota = (2 * acertos) / (linha.size + cat.size);
+    if(nota > melhorNota){ segundaNota = melhorNota; melhorNota = nota; melhor = p; }
+    else if(nota > segundaNota){ segundaNota = nota; }
+  });
+  /* Empate/ambiguidade entre variantes: não chuta, vai para conferência. */
+  const aceito = melhor && melhorNota >= 0.6 && (melhorNota - segundaNota >= 0.07 || melhorNota >= 0.98);
+  return { produto: aceito ? melhor : null, nota: melhorNota, segunda: segundaNota,
+           candidato: melhor };
+}
+/* Remove código e a cauda numérica (FABRICA..FALTA) deixando só o nome. */
+function nomeDaLinha(texto){
+  let t = String(texto||"");
+  const codigo = extrairCodigo(t);
+  if(codigo) t = t.replace(/[9GQ][9GQ][0-9OIL|SBZ]{4}/i, " ");
+  const tokens = t.split(/\s+/).filter(Boolean);
+  while(tokens.length && tokenNumero(tokens[tokens.length-1]) !== null) tokens.pop();
+  while(tokens.length && /^[|()[\]{};:,.-]+$/.test(tokens[tokens.length-1])) tokens.pop();
+  return tokens.join(" ");
+}
+function casarProduto(textoLinha){
+  const codigo = extrairCodigo(textoLinha);
+  if(codigo && CODIGO_PARA_CATALOGO[codigo]) return CODIGO_PARA_CATALOGO[codigo];
+  const resultado = casarPorNome(nomeDaLinha(textoLinha));
+  if(!resultado.produto) return null;
+  /* Código presente mas fora do mapa (produto novo ou leitura errada):
+     só aceita o nome se o casamento for quase exato. */
+  if(codigo && resultado.nota < 0.85) return null;
+  return resultado.produto;
+}
+
+/* ---------- Números tolerantes a OCR ---------- */
+function tokenNumero(bruto){
+  if(bruto == null) return null;
+  let t = String(bruto).trim().replace(/^[|()[\]{};:,]+|[|()[\]{};:,]+$/g,"");
+  if(!t) return null;
+  let sinal = 1;
+  const parenteses = t.match(/^\((-?\d[\d.]*)\)$/);
+  if(parenteses){ sinal = -1; t = parenteses[1]; }
+  t = t.replace(/^[—–−]/,"-");
+  if(/^-?\d{1,3}(\.\d{3})+$/.test(t)) return sinal * Number(t.replace(/\./g,""));
+  if(/^-?\d+$/.test(t)) return sinal * Number(t);
+  /* Zero/um lidos como letra, só em token puramente numérico. */
+  if(/^-?[0-9OIl|]+$/.test(t) && /[0-9O]/.test(t)){
+    const convertido = t.replace(/O/g,"0").replace(/[Il|]/g,"1");
+    if(/^-?\d+$/.test(convertido)) return sinal * Number(convertido);
+  }
+  return null;
+}
+/* Extrai a sequência numérica do fim da linha (FABRICA ESTOQUE PEDIDOS... FALTA),
+   tolerando separadores |, sinal separado "- 599", lixo no fim e número
+   colado na última palavra do nome ("TIRA2415"). */
+function extrairNumerosFinais(linha){
+  const tokens = String(linha||"").trim().split(/\s+/).filter(Boolean);
+  const finais = [];
+  let i = tokens.length - 1;
+  while(i >= 0){
+    const bruto = tokens[i];
+    if(/^[|()[\]{};:,]+$/.test(bruto)){ i--; continue; }
+    if(/^[—–−-]$/.test(bruto)){
+      if(finais.length) finais[0] = -Math.abs(finais[0]);
+      i--; continue;
+    }
+    const numero = tokenNumero(bruto);
+    if(numero !== null){ finais.unshift(numero); i--; continue; }
+    const colado = bruto.match(/^([A-Za-zÀ-ÿ.]{2,})(\d{1,6})$/);
+    if(colado && finais.length){ finais.unshift(Number(colado[2])); i--; }
+    break;
+  }
+  return finais;
+}
+function corrigirPalavrasOCR(linha){
+  return String(linha||"")
+    .replace(/\bPED[IL1]DOS\b/gi,"PEDIDOS")
+    .replace(/\bPEDIDOS\s+GARGA\b/gi,"PEDIDOS CARGA")
+    .replace(/\bCAR6A\b/gi,"CARGA")
+    .replace(/\bFABR[IL1]CA\b/gi,"FABRICA")
+    .replace(/\bESTO[OQ]UE\b/gi,"ESTOQUE")
+    .replace(/\bPRODUZ[IL1]R\b/gi,"PRODUZIR");
+}
+function detectarQtdCargas(texto, linhas){
+  const norm = normalizar(corrigirPalavrasOCR(texto));
   const numeros = [...norm.matchAll(/PEDIDOS CARGA\s*(\d+)/g)].map(m => Number(m[1]));
-  if(numeros.length) return Math.max(...numeros);
-  const mencoes = (norm.match(/PEDIDOS CARGA/g) || []).length;
-  return mencoes > 0 ? mencoes : 1;
+  let qtd = numeros.length ? Math.max(...numeros) : 0;
+  /* Cabeçalho em duas linhas: "PEDIDOS CARGA" repetido, número na linha de baixo.
+     Conta repetições por linha (as tabelas empilhadas repetem o cabeçalho). */
+  (linhas || String(texto||"").split(/\r?\n/)).forEach(linha => {
+    const mencoes = (normalizar(corrigirPalavrasOCR(linha)).match(/PEDIDOS CARGA/g) || []).length;
+    if(mencoes >= 2) qtd = Math.max(qtd, mencoes);
+  });
+  /* Sem cabeçalho legível, infere pelo padrão das linhas de produto:
+     FABRICA ESTOQUE PEDIDOS(1..N) FALTA => N = números - 3. */
+  const contagens = {};
+  (linhas || []).forEach(linha => {
+    if(!extrairCodigo(linha) && !casarProduto(linha)) return;
+    const n = extrairNumerosFinais(linha).length;
+    if(n >= 5) contagens[n] = (contagens[n]||0) + 1;
+  });
+  const moda = Object.entries(contagens).sort((a,b)=>b[1]-a[1])[0];
+  if(moda && moda[1] >= 3) qtd = Math.max(qtd, Number(moda[0]) - 3);
+  return Math.max(1, Math.min(9, qtd || 1));
+}
+/* Separa linhas que o OCR juntou (dois produtos na mesma linha) e junta
+   continuação (nome numa linha, números na seguinte). */
+function prepararLinhasTexto(texto){
+  const brutas = String(texto||"").split(/\r?\n/).map(l => corrigirPalavrasOCR(l).trim()).filter(Boolean);
+  const separadas = [];
+  brutas.forEach(linha => {
+    const codigos = [...linha.matchAll(/(?:^|\s)([9GQ][9GQ][0-9OIL|SBZ]{4})(?![0-9])/gi)];
+    if(codigos.length > 1){
+      let inicio = 0;
+      codigos.forEach((m, idx) => {
+        if(idx === 0) return;
+        const corte = m.index + (linha[m.index] === " " ? 1 : 0);
+        separadas.push(linha.slice(inicio, corte).trim());
+        inicio = corte;
+      });
+      separadas.push(linha.slice(inicio).trim());
+    } else separadas.push(linha);
+  });
+  const juntas = [];
+  for(let i=0;i<separadas.length;i++){
+    const linha = separadas[i];
+    const proxima = separadas[i+1];
+    if(proxima && extrairNumerosFinais(linha).length === 0 &&
+       (extrairCodigo(linha) || casarProduto(linha)) &&
+       extrairNumerosFinais(proxima).length >= 3 &&
+       !extrairCodigo(proxima) && !casarProduto(proxima)){
+      juntas.push(linha + " " + proxima); i++;
+    } else juntas.push(linha);
+  }
+  return juntas;
 }
 function parsePlanejamentoText(texto, origem){
-  const qtdCargas = Math.max(1, Math.min(9, detectarQtdCargas(texto)));
+  const linhas = prepararLinhasTexto(texto);
+  const qtdCargas = detectarQtdCargas(texto, linhas);
   const cargas = Array.from({length:qtdCargas}, (_,i)=>({ numero:i+1, itens:{} }));
   const naoReconhecidos = [];
-  const linhas = String(texto||"").split(/\r?\n/);
+  const avisos = [];
+  const linhasVistas = new Set();
   linhas.forEach(linha => {
-    if(!linha.trim()) return;
-    if(/PEDIDOS CARGA|FALTA PRODUZIR|PLANEJAMENTO|CODIGO/.test(normalizar(linha)) && !/\b99\d{4}\b/.test(linha)) return;
+    const norm = normalizar(linha);
+    if(/PEDIDOS CARGA|FALTA PRODUZIR|PLANEJAMENTO PRODUTIVO/.test(norm) && !extrairCodigo(linha)) return;
+    if(/^(CODIGO|PRODUTO|TOTAL|SUBTOTAL)\b/.test(norm) && !extrairCodigo(linha)) return;
+    const finais = extrairNumerosFinais(linha);
     const produto = casarProduto(linha);
-    const tokens = linha.trim().split(/\s+/);
-    const finais = [];
-    for(let i=tokens.length-1;i>=0;i--){
-      const t = tokens[i].replace(/[.,]$/,"");
-      if(/^-?\d+$/.test(t)) finais.unshift(Number(t));
-      else break;
-    }
+    const codigo = extrairCodigo(linha);
+    if(!produto && !codigo && finais.length < 2) return; // rodapé/texto solto
     const esperado = 2 + qtdCargas + 1; // FABRICA ESTOQUE PEDIDOS... FALTA
     let pedidos = null;
     if(finais.length >= esperado){
       pedidos = finais.slice(finais.length-esperado+2, finais.length-1);
+    } else if(finais.length === esperado - 1){
+      pedidos = finais.slice(2); // falta a coluna FALTA (linha cortada no fim)
     } else if(finais.length === qtdCargas){
       pedidos = finais; // linha já só com pedidos
     } else if(finais.length > qtdCargas){
-      pedidos = finais.slice(2, 2+qtdCargas);
+      pedidos = finais.slice(2, 2+qtdCargas); // cortada: primeiras cargas valem
     }
-    if(!pedidos) return;
+    const valores = {};
+    (pedidos||[]).forEach((qtd, idx) => { if(qtd > 0) valores[idx+1] = qtd; });
     if(!produto){
-      const valores = {};
-      pedidos.forEach((qtd, idx) => { if(qtd > 0) valores[idx+1] = qtd; });
-      if(Object.keys(valores).length)
-        naoReconhecidos.push({ codigo:(linha.match(/\b(99\d{4})\b/)||[])[1]||"",
-          produto:linha.trim().slice(0,90), valores });
+      naoReconhecidos.push({ codigo: codigo||"",
+        produto: nomeDaLinha(linha).slice(0,90) || linha.slice(0,90), valores });
       return;
     }
+    if(!pedidos || finais.length < 3){
+      naoReconhecidos.push({ codigo: codigo||"",
+        produto: (nomeDaLinha(linha).slice(0,80) || produto) + " (sem quantidades lidas)",
+        valores: {} });
+      return;
+    }
+    /* Linha repetida idêntica (OCR em faixas sobrepostas / tabela colada 2x):
+       não soma de novo. */
+    const chaveLinha = norm;
+    if(linhasVistas.has(chaveLinha)){
+      avisos.push("Linha repetida ignorada: " + produto + ".");
+      return;
+    }
+    linhasVistas.add(chaveLinha);
+    if(finais.length > qtdCargas && finais.length < esperado - 1){
+      avisos.push("Linha cortada de " + produto + ": confira as últimas cargas na conferência.");
+    }
     pedidos.forEach((qtd, idx) => {
-      if(qtd > 0) cargas[idx].itens[produto] = (cargas[idx].itens[produto]||0) + qtd;
+      if(qtd > 0 && cargas[idx])
+        cargas[idx].itens[produto] = (cargas[idx].itens[produto]||0) + qtd;
     });
   });
-  return { qtdCargas, origem: origem||"texto/foto", naoReconhecidos,
+  return { qtdCargas, origem: origem||"texto/foto", naoReconhecidos, avisos,
+    versaoLeitura: MARCADOR_IMPORTACAO,
     cargas: cargas.filter(c => Object.keys(c.itens).length) };
+}
+function resumoLeitura(revisao, rotulo){
+  const itens = (revisao.cargas||[]).reduce((n,c)=>n+Object.keys(c.itens).length,0);
+  const naoRec = (revisao.naoReconhecidos||[]).length;
+  let texto = rotulo + " " + itens + " item(ns) em " + (revisao.cargas||[]).length +
+    " carga(s) lido(s). Confira os valores abaixo antes de aplicar.";
+  if(naoRec) texto += " " + naoRec + " item(ns) não reconhecido(s) para você conferir/mapear.";
+  if((revisao.avisos||[]).length) texto += " Há avisos de linhas cortadas/repetidas na conferência.";
+  return texto;
 }
 
 /* Linhas estruturadas (Excel/CSV): usa SOMENTE colunas PEDIDOS CARGA N. */
 function numeroCelula(v){
   if(v == null || v === "") return 0;
-  const n = Number(String(v).replace(/\./g,"").replace(",",".").replace(/[^0-9.-]/g,""));
+  if(typeof v === "number") return isFinite(v) ? Math.round(v) : 0;
+  let s = String(v).trim();
+  const parenteses = s.match(/^\((.+)\)$/);
+  if(parenteses) s = "-" + parenteses[1];
+  if(/^-?\d{1,3}([.,]\d{3})+([.,]\d+)?$/.test(s))
+    s = s.replace(/([.,]\d{3})(?=[.,]|$)/g, m => m.slice(1)).replace(",", ".");
+  else s = s.replace(/\./g,"").replace(",",".");
+  const n = Number(s.replace(/[^0-9.-]/g,""));
   return isFinite(n) ? Math.round(n) : 0;
+}
+function detectarCabecalhoPlanilha(linhas, indice){
+  const atual = linhas[indice] || [];
+  const proxima = linhas[indice+1] || [];
+  const largura = Math.max(atual.length, proxima.length);
+  const combinar = (preencherDireita) => {
+    const topo = [];
+    let ultimo = "";
+    for(let i=0;i<largura;i++){
+      let celula = atual[i] == null ? "" : String(atual[i]);
+      if(preencherDireita){
+        if(celula.trim()) ultimo = celula; else celula = ultimo;
+      }
+      topo.push(celula);
+    }
+    return topo.map((celula,i) =>
+      (celula + " " + (proxima[i] == null ? "" : String(proxima[i]))).trim());
+  };
+  const candidatos = [
+    { celulas: atual.map(c => c == null ? "" : String(c)), consumidas: 1 },
+    { celulas: combinar(false), consumidas: 2 },
+    { celulas: combinar(true), consumidas: 2 }
+  ];
+  let melhor = null;
+  const atualPareceCabecalho = /PEDIDOS|CARGA|CODIGO|PRODUTO|FABRICA|ESTOQUE/
+    .test(atual.map(c => normalizar(c)).join(" "));
+  candidatos.forEach(candidato => {
+    /* Combinar com a linha seguinte só se esta já parece cabeçalho;
+       senão a última linha de dados + cabeçalho repetido viraria "cabeçalho"
+       e o item sumiria (tabelas empilhadas). */
+    if(candidato.consumidas > 1 && !atualPareceCabecalho) return;
+    const norm = candidato.celulas.map(c => normalizar(c));
+    const pedidos = {};
+    norm.forEach((c,i) => {
+      const m = c.match(/(?:PEDIDOS?\s+(?:DA\s+)?)?CARGA\s*0*(\d+)\b/);
+      if(m && /PEDIDO|CARGA/.test(c)) pedidos[Number(m[1])] = i;
+    });
+    if(!Object.keys(pedidos).length) return;
+    const codigo = norm.findIndex(c => /\bCODIGO\b|^COD\b|\bSKU\b/.test(c));
+    let produto = norm.findIndex(c => /PRODUTO|ITEM|DESCRICAO|MERCADORIA/.test(c));
+    if(produto < 0 && codigo < 0) return;
+    if(produto < 0){
+      produto = codigo + 1;
+      if(Object.values(pedidos).includes(produto)) produto = -1;
+    }
+    const mapa = { codigo, produto, pedidos };
+    if(!melhor || Object.keys(pedidos).length > Object.keys(melhor.mapa.pedidos).length)
+      melhor = { mapa, consumidas: candidato.consumidas };
+  });
+  return melhor;
 }
 function parsePlanejamentoRows(linhas, origem){
   let mapa = null; // {codigo, produto, pedidos:{numero:coluna}}
-  const porNumero = {}; const naoReconhecidos = [];
-  (linhas||[]).forEach(linha => {
-    if(!Array.isArray(linha)) return;
-    const norm = linha.map(c => normalizar(c));
-    const colsPedidos = {};
-    norm.forEach((c,i) => {
-      const m = c.match(/PEDIDOS CARGA\s*(\d+)/);
-      if(m) colsPedidos[Number(m[1])] = i;
-    });
-    if(Object.keys(colsPedidos).length && norm.some(c => c.includes("PRODUTO"))){
-      mapa = { codigo: norm.findIndex(c => c.includes("CODIGO")),
-               produto: norm.findIndex(c => c.includes("PRODUTO")),
-               pedidos: colsPedidos };
-      return;
+  let ultimoCodigo = "", ultimoNome = "";
+  const porNumero = {}; const naoReconhecidos = []; const avisos = [];
+  const lista = linhas || [];
+  for(let indice=0; indice<lista.length; indice++){
+    const linha = lista[indice];
+    if(!Array.isArray(linha)) continue;
+    const cabecalho = detectarCabecalhoPlanilha(lista, indice);
+    if(cabecalho){
+      mapa = cabecalho.mapa;
+      ultimoCodigo = ""; ultimoNome = "";
+      indice += cabecalho.consumidas - 1;
+      continue;
     }
-    if(!mapa) return;
-    const codigo = mapa.codigo >= 0 ? String(linha[mapa.codigo]==null?"":linha[mapa.codigo]).trim() : "";
-    const nome = mapa.produto >= 0 ? String(linha[mapa.produto]==null?"":linha[mapa.produto]).trim() : "";
-    if(!codigo && !nome) return;
-    if(/^(CODIGO|PRODUTO)$/.test(normalizar(nome))) return;
+    if(!mapa) continue;
+    let codigo = mapa.codigo >= 0 ? String(linha[mapa.codigo]==null?"":linha[mapa.codigo]).trim() : "";
+    codigo = codigo.replace(/^(\d+)\.0+$/,"$1");
+    let nome = mapa.produto >= 0 ? String(linha[mapa.produto]==null?"":linha[mapa.produto]).trim() : "";
+    if(/^(TOTAL|SUBTOTAL)\b/.test(normalizar(nome))) continue;
     const valores = {};
     Object.entries(mapa.pedidos).forEach(([numero,col]) => {
       const qtd = numeroCelula(linha[col]);
       if(qtd > 0) valores[Number(numero)] = qtd;
     });
-    if(!Object.keys(valores).length) return;
+    if(!Object.keys(valores).length){
+      if(codigo || nome){ ultimoCodigo = codigo; ultimoNome = nome; }
+      continue;
+    }
+    /* Células mescladas: produto/código só na primeira linha do bloco. */
+    if(!codigo && !nome && (ultimoCodigo || ultimoNome)){
+      codigo = ultimoCodigo; nome = ultimoNome;
+    }
+    if(codigo || nome){ ultimoCodigo = codigo; ultimoNome = nome; }
     const produto = (codigo && CODIGO_PARA_CATALOGO[codigo]) || casarProduto(codigo + " " + nome);
-    if(!produto){ naoReconhecidos.push({ codigo, produto:nome||codigo, valores }); return; }
+    if(!produto){
+      naoReconhecidos.push({ codigo: extrairCodigo(codigo) || codigo,
+        produto: nome || codigo, valores });
+      continue;
+    }
     Object.entries(valores).forEach(([numero,qtd]) => {
       const n = Number(numero);
       if(!porNumero[n]) porNumero[n] = { numero:n, itens:{} };
       porNumero[n].itens[produto] = (porNumero[n].itens[produto]||0) + qtd;
     });
-  });
+  }
   const cargas = Object.values(porNumero).sort((a,b)=>a.numero-b.numero);
   return { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
-    origem: origem||"planilha Excel", naoReconhecidos, cargas,
+    origem: origem||"planilha Excel", naoReconhecidos, avisos,
+    versaoLeitura: MARCADOR_IMPORTACAO, cargas,
     temColunasPedidos: !!mapa };
 }
+
 function mesclarRevisoes(lista, origem){
-  const porNumero = {}; const naoReconhecidos = []; let temColunas = false;
+  const porNumero = {}; const naoReconhecidos = []; const avisos = []; let temColunas = false;
   lista.forEach(r => {
     if(r.temColunasPedidos) temColunas = true;
     (r.naoReconhecidos||[]).forEach(x => naoReconhecidos.push(x));
+    (r.avisos||[]).forEach(x => avisos.push(x));
     (r.cargas||[]).forEach(cg => {
       if(!porNumero[cg.numero]) porNumero[cg.numero] = { numero:cg.numero, itens:{} };
       Object.entries(cg.itens).forEach(([p,q]) => {
@@ -383,16 +689,58 @@ function mesclarRevisoes(lista, origem){
   });
   const cargas = Object.values(porNumero).sort((a,b)=>a.numero-b.numero);
   return { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
-    origem, naoReconhecidos, cargas, temColunasPedidos: temColunas };
+    origem, naoReconhecidos, avisos, versaoLeitura: MARCADOR_IMPORTACAO,
+    cargas, temColunasPedidos: temColunas };
+}
+/* Células mescladas: o SheetJS só entrega o valor no canto superior esquerdo;
+   espalha para toda a área mesclada para cabeçalho/produto não sumirem. */
+function expandirMescladas(aba){
+  if(!aba || !Array.isArray(aba["!merges"]) || !aba["!merges"].length) return aba;
+  const copia = Object.assign({}, aba);
+  aba["!merges"].forEach(intervalo => {
+    const origem = XLSX.utils.encode_cell({r:intervalo.s.r, c:intervalo.s.c});
+    const celula = aba[origem];
+    if(!celula) return;
+    for(let r=intervalo.s.r; r<=intervalo.e.r; r++)
+      for(let c=intervalo.s.c; c<=intervalo.e.c; c++){
+        const endereco = XLSX.utils.encode_cell({r, c});
+        if(!copia[endereco]) copia[endereco] = celula;
+      }
+  });
+  return copia;
 }
 function parsePlanejamentoWorkbook(wb, origem){
   if(typeof XLSX === "undefined")
     throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
   const revisoes = (wb.SheetNames||[]).map(nomeAba => {
-    const linhas = XLSX.utils.sheet_to_json(wb.Sheets[nomeAba], {header:1, raw:true, defval:""});
+    const linhas = XLSX.utils.sheet_to_json(expandirMescladas(wb.Sheets[nomeAba]),
+      {header:1, raw:true, defval:""});
     return parsePlanejamentoRows(linhas, origem);
   });
   return mesclarRevisoes(revisoes, origem);
+}
+/* CSV brasileiro costuma vir com ";" e o leitor pode entregar uma coluna só. */
+function parseCsvTexto(texto){
+  const linhasTexto = String(texto||"").replace(/^\uFEFF/,"").split(/\r?\n/).filter(l => l.trim());
+  if(!linhasTexto.length) return [];
+  const delimitadores = [";", "\t", ","];
+  const delimitador = delimitadores
+    .map(d => ({ d, n: linhasTexto.slice(0,5).reduce((s,l)=>s+l.split(d).length-1,0) }))
+    .sort((a,b)=>b.n-a.n)[0].d;
+  return linhasTexto.map(linha => {
+    const celulas = []; let atual = "", entreAspas = false;
+    for(let i=0;i<linha.length;i++){
+      const ch = linha[i];
+      if(ch === '"'){
+        if(entreAspas && linha[i+1] === '"'){ atual += '"'; i++; }
+        else entreAspas = !entreAspas;
+      } else if(ch === delimitador && !entreAspas){
+        celulas.push(atual.trim()); atual = "";
+      } else atual += ch;
+    }
+    celulas.push(atual.trim());
+    return celulas;
+  });
 }
 async function lerArquivoExcel(arquivo){
   if(typeof XLSX === "undefined")
@@ -401,7 +749,12 @@ async function lerArquivoExcel(arquivo){
   let wb;
   try{ wb = XLSX.read(buffer, {type:"array"}); }
   catch(err){ throw new Error("Arquivo de planilha inválido ou corrompido. Confira o arquivo ou lance o previsto manualmente."); }
-  const revisao = parsePlanejamentoWorkbook(wb, "planilha Excel (" + arquivo.name + ")");
+  let revisao = parsePlanejamentoWorkbook(wb, "planilha Excel (" + arquivo.name + ")");
+  if(!revisao.temColunasPedidos && /\.csv$/i.test(arquivo.name||"") && arquivo.text){
+    const linhasCsv = parseCsvTexto(await arquivo.text());
+    const revisaoCsv = parsePlanejamentoRows(linhasCsv, "planilha CSV (" + arquivo.name + ")");
+    if(revisaoCsv.temColunasPedidos) revisao = revisaoCsv;
+  }
   if(!revisao.temColunasPedidos)
     throw new Error("Não encontrei colunas “PEDIDOS CARGA” nessa planilha. Confira se é o Planejamento Produtivo ou lance o previsto manualmente.");
   return revisao;
@@ -452,13 +805,13 @@ async function lerArquivoPlanejamento(arquivo){
     if(arquivo.type === "application/pdf" || nome.endsWith(".pdf")){
       status.textContent = "Lendo o PDF do planejamento...";
       const revisao = await lerArquivoPdf(arquivo);
-      status.textContent = "PDF lido. Confira os valores abaixo antes de aplicar.";
+      status.textContent = resumoLeitura(revisao, "PDF lido:");
       mostrarRevisao(revisao); return;
     }
     if(/\.(xlsx|xls|csv)$/.test(nome) || /spreadsheet|excel|csv/.test(arquivo.type||"")){
       status.textContent = "Lendo a planilha do planejamento...";
       const revisao = await lerArquivoExcel(arquivo);
-      status.textContent = "Planilha lida. Confira os valores abaixo antes de aplicar.";
+      status.textContent = resumoLeitura(revisao, "Planilha lida:");
       mostrarRevisao(revisao); return;
     }
     status.textContent = "Formato não reconhecido. Envie foto, PDF ou planilha Excel (.xlsx, .xls, .csv) do planejamento.";
@@ -977,9 +1330,16 @@ function mostrarRevisao(revisao){
       '<p class="meta">Escolha o produto correspondente ou deixe em “Ignorar este item”.</p>' +
       naoRec.map((item,i) =>
         '<div class="revisao-linha"><span>' + esc((item.codigo?item.codigo+" ":"") + item.produto) +
-        " — " + Object.entries(item.valores).map(([n,q])=>"Carga "+n+": "+q+" cx").join(", ") + "</span>" +
+        " — " + (Object.entries(item.valores).length
+          ? Object.entries(item.valores).map(([n,q])=>"Carga "+n+": "+q+" cx").join(", ")
+          : "sem quantidades lidas (confira a foto/arquivo e lance manualmente se for item real)") + "</span>" +
         '<select data-nao-reconhecido="' + i + '" aria-label="Produto correspondente">' + opcoesProduto + "</select></div>"
       ).join("") + "</div>"
+    : "";
+  const avisos = (revisao && revisao.avisos) || [];
+  const blocoAvisos = avisos.length
+    ? '<div class="revisao-carga"><h3>Avisos da leitura</h3>' +
+      avisos.map(a => '<p class="meta">⚠️ ' + esc(a) + "</p>").join("") + "</div>"
     : "";
   caixa.innerHTML = "<h3>Confira antes de aplicar</h3>" +
     '<p class="meta">Origem: ' + esc(revisao.origem||"foto/texto") +
@@ -991,7 +1351,7 @@ function mostrarRevisao(revisao){
         '<input type="number" min="0" step="1" inputmode="numeric" value="' + q +
         '" data-revisao="' + ci + "|" + esc(p) + '" aria-label="Previsto de ' + esc(p) + ' na Carga ' + cg.numero + '"> cx</div>'
       ).join("") + "</div>"
-    ).join("") + blocoNaoRec +
+    ).join("") + blocoAvisos + blocoNaoRec +
     '<button id="btn-aplicar-revisao" class="btn btn-primario btn-grande" type="button">Aplicar e criar carga(s)</button>' +
     '<button id="btn-cancelar-revisao" class="btn btn-secundario btn-grande" type="button">Cancelar</button>';
   $("btn-aplicar-revisao").addEventListener("click", () => {
@@ -1021,20 +1381,123 @@ function mostrarRevisao(revisao){
   });
   if(caixa.scrollIntoView) caixa.scrollIntoView({behavior:"smooth"});
 }
+/* Foto: amplia/reduz para uma largura legível, converte para tons de cinza
+   com contraste esticado e lê em faixas horizontais (o planejamento tem
+   tabelas empilhadas; foto inteira de uma vez corta/junta linhas no OCR). */
+async function prepararCanvasFoto(arquivo){
+  let fonte = null, largura = 0, altura = 0, url = null;
+  if(typeof createImageBitmap === "function"){
+    try{
+      fonte = await createImageBitmap(arquivo, { imageOrientation: "from-image" });
+    }catch(err){ fonte = null; }
+  }
+  if(!fonte){
+    url = URL.createObjectURL(arquivo);
+    fonte = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+  }
+  largura = fonte.width || fonte.naturalWidth;
+  altura = fonte.height || fonte.naturalHeight;
+  if(!largura || !altura) throw new Error("imagem sem dimensões");
+  let escala = 1;
+  if(largura < 2000) escala = Math.min(2.5, 2600 / largura);
+  else if(largura > 3200) escala = 3200 / largura;
+  if(largura * altura * escala * escala > 14000000)
+    escala = Math.sqrt(14000000 / (largura * altura));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(largura * escala);
+  canvas.height = Math.round(altura * escala);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(fonte, 0, 0, canvas.width, canvas.height);
+  if(url) URL.revokeObjectURL(url);
+  if(fonte.close) fonte.close();
+  const imagem = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const dados = imagem.data;
+  const histograma = new Array(256).fill(0);
+  for(let i=0;i<dados.length;i+=16){
+    const cinza = Math.round(0.299*dados[i] + 0.587*dados[i+1] + 0.114*dados[i+2]);
+    histograma[cinza]++;
+  }
+  const totalAmostras = dados.length / 16;
+  let minimo = 0, maximo = 255, acumulado = 0;
+  for(let v=0;v<256;v++){ acumulado += histograma[v]; if(acumulado >= totalAmostras*0.01){ minimo = v; break; } }
+  acumulado = 0;
+  for(let v=255;v>=0;v--){ acumulado += histograma[v]; if(acumulado >= totalAmostras*0.01){ maximo = v; break; } }
+  const faixa = Math.max(1, maximo - minimo);
+  for(let i=0;i<dados.length;i+=4){
+    let cinza = 0.299*dados[i] + 0.587*dados[i+1] + 0.114*dados[i+2];
+    cinza = Math.max(0, Math.min(255, (cinza - minimo) * 255 / faixa));
+    dados[i] = dados[i+1] = dados[i+2] = cinza;
+  }
+  ctx.putImageData(imagem, 0, 0);
+  return canvas;
+}
+function faixasDoCanvas(canvas){
+  const proporcao = canvas.height / canvas.width;
+  const qtdFaixas = proporcao > 0.85 ? 3 : (proporcao > 0.55 ? 2 : 1);
+  if(qtdFaixas === 1) return [canvas];
+  const alturaFaixa = Math.ceil(canvas.height / qtdFaixas);
+  const sobreposicao = Math.round(alturaFaixa * 0.07);
+  const faixas = [];
+  for(let i=0;i<qtdFaixas;i++){
+    const y = Math.max(0, i * alturaFaixa - (i ? sobreposicao : 0));
+    const altura = Math.min(canvas.height - y,
+      alturaFaixa + (i ? sobreposicao : 0) + (i < qtdFaixas-1 ? sobreposicao : 0));
+    const faixa = document.createElement("canvas");
+    faixa.width = canvas.width; faixa.height = altura;
+    faixa.getContext("2d").drawImage(canvas, 0, y, canvas.width, altura,
+      0, 0, canvas.width, altura);
+    faixas.push(faixa);
+  }
+  return faixas;
+}
 async function lerFoto(arquivo){
   const status = $("ocr-status");
   if(typeof Tesseract === "undefined"){
     status.textContent = "A leitura de foto precisa de internet para carregar o leitor (OCR). Verifique a conexão ou lance o previsto manualmente.";
     return;
   }
-  status.textContent = "Lendo a foto... isso pode levar alguns segundos.";
+  status.textContent = "Preparando a foto para leitura...";
+  let worker = null;
   try{
-    const resultado = await Tesseract.recognize(arquivo, "por");
-    const texto = (resultado && resultado.data && resultado.data.text) || "";
-    status.textContent = "Foto lida. Confira os valores abaixo antes de aplicar.";
-    mostrarRevisao(parsePlanejamentoText(texto));
+    let texto = "";
+    try{
+      const canvas = await prepararCanvasFoto(arquivo);
+      const faixas = faixasDoCanvas(canvas);
+      worker = await Tesseract.createWorker("por", 1, {
+        logger: m => {
+          if(m && m.status === "recognizing text" && typeof m.progress === "number")
+            status.textContent = "Lendo a foto... " + Math.round(m.progress * 100) + "%";
+        }
+      });
+      /* PSM 6 = bloco uniforme de texto (tabela); o padrão corta/junta linhas. */
+      await worker.setParameters({
+        tessedit_pageseg_mode: "6",
+        preserve_interword_spaces: "1"
+      });
+      const textos = [];
+      for(let i=0;i<faixas.length;i++){
+        status.textContent = "Lendo a foto" +
+          (faixas.length > 1 ? " (parte " + (i+1) + " de " + faixas.length + ")" : "") + "...";
+        const resultado = await worker.recognize(faixas[i]);
+        textos.push((resultado && resultado.data && resultado.data.text) || "");
+      }
+      texto = textos.join("\n");
+    }catch(errPreparo){
+      const resultado = await Tesseract.recognize(arquivo, "por");
+      texto = (resultado && resultado.data && resultado.data.text) || "";
+    }
+    const revisao = parsePlanejamentoText(texto, "foto do planejamento");
+    status.textContent = resumoLeitura(revisao, "Foto lida:");
+    mostrarRevisao(revisao);
   }catch(err){
-    status.textContent = "Não consegui ler essa foto. Tente outra foto mais nítida/reta ou lance o previsto manualmente.";
+    status.textContent = "Não consegui ler essa foto. Tente outra foto mais nítida/reta, envie PDF/Excel ou lance o previsto manualmente.";
+  }finally{
+    if(worker) { try{ await worker.terminate(); }catch(err){} }
   }
 }
 
@@ -1220,7 +1683,8 @@ document.addEventListener("DOMContentLoaded", () => {
 window.__controleCargas = {
   PRODUTOS, PRODUTOS_ORDENADOS, PESOS_VARIAVEIS, PESOS_VARIAVEIS_ORDENADOS,
   GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
-  parsePlanejamentoText, parsePlanejamentoRows,
+  parsePlanejamentoText, parsePlanejamentoRows, casarProduto, parseCsvTexto,
+  resumoLeitura, MARCADOR_IMPORTACAO,
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
   adicionarPeso, removerPeso, dadosExcel, resumoTexto, finalizarCarga, pendencias,
