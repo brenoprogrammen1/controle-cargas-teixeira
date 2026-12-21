@@ -55,6 +55,40 @@ const PESOS_VARIAVEIS = [
 const VARIAVEL_POR_CATALOGO = {};
 PESOS_VARIAVEIS.forEach(p => { VARIAVEL_POR_CATALOGO[p.catalogo] = p; });
 
+/* Ordenação por tipo de produto (pedido do Brenno):
+   1º ralados ("Q. R." = queijo ralado), 2º manteigas (inclui MANTEMIX),
+   3º queijos embalados e demais (inclui PETISCO DE QUEIJO).
+   Dentro de cada grupo mantém a ordem atual do catálogo, para não separar
+   variantes que a equipe já conhece. Nomes/códigos não mudam. */
+const GRUPOS_PRODUTOS = [
+  { id:"ralados", rotulo:"Ralados" },
+  { id:"manteigas", rotulo:"Manteigas" },
+  { id:"embalados", rotulo:"Queijos embalados" }
+];
+function grupoProduto(nome){
+  const variavel = PESOS_VARIAVEIS.find(p => p.nome === nome);
+  const n = normalizar(variavel ? variavel.catalogo : nome);
+  if(n.startsWith("Q R ") || n.includes("RALADO")) return 0;
+  if(n.startsWith("MANTEIGA") || n.startsWith("MANTEMIX")) return 1;
+  return 2;
+}
+function indiceCatalogo(nome){
+  const variavel = PESOS_VARIAVEIS.find(p => p.nome === nome);
+  const i = PRODUTOS.indexOf(variavel ? variavel.catalogo : nome);
+  return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+}
+function compararProdutos(a, b){
+  const g = grupoProduto(a) - grupoProduto(b);
+  if(g) return g;
+  const i = indiceCatalogo(a) - indiceCatalogo(b);
+  if(i) return i;
+  return String(a).localeCompare(String(b), "pt-BR");
+}
+function ordenarProdutos(lista){ return [...lista].sort(compararProdutos); }
+const PRODUTOS_ORDENADOS = ordenarProdutos(PRODUTOS);
+const PESOS_VARIAVEIS_ORDENADOS = [...PESOS_VARIAVEIS]
+  .sort((a,b) => compararProdutos(a.catalogo, b.catalogo));
+
 const CHAVE = "controleCargasTeixeira.v1";
 const EMAIL_RELATORIO = "custos4@teixeira.com.br";
 let revisaoPendente = null; // {cargas:[{numero, itens:{produto:qtd}}], naoReconhecidos:[], origem:""}
@@ -460,7 +494,7 @@ function dadosExcel(c){
   ];
   const produtos = [...new Set([...Object.keys(c.previsto), ...Object.keys(c.carregado)])]
     .filter(p => Number(c.previsto[p]||0) > 0 || Number(c.carregado[p]||0) > 0)
-    .sort();
+    .sort(compararProdutos);
   produtos.forEach(p => {
     quantidades.push([p, fmtDataHora(c.atualizadoEm), Number(c.carregado[p]||0), c.destino||c.rotulo,
       Number(c.previsto[p]||0), Math.max(0, Number(c.previsto[p]||0)-Number(c.carregado[p]||0)),
@@ -470,7 +504,7 @@ function dadosExcel(c){
   quantidades.push(["TOTAL","",t.carregado,"",t.previsto,t.falta,"","",""]);
 
   const pesos = [["produto","codigo","caixa","peso (kg)","data/hora","responsavel","carga","placa"]];
-  PESOS_VARIAVEIS.forEach(p => {
+  PESOS_VARIAVEIS_ORDENADOS.forEach(p => {
     const lista = c.pesos[p.nome] || [];
     let total = 0;
     lista.forEach((r,i) => {
@@ -637,9 +671,9 @@ function resumoTexto(c){
     "Placa: " + (c.placa||"-") + " | Motorista: " + (c.motorista||"-") + " | Destino: " + (c.destino||"-"),
     "Previsto: " + t.previsto + " cx | Carregado: " + t.carregado + " cx | Falta: " + t.falta + " cx"
   ];
-  Object.keys(c.carregado).filter(p=>Number(c.carregado[p])>0).sort()
+  Object.keys(c.carregado).filter(p=>Number(c.carregado[p])>0).sort(compararProdutos)
     .forEach(p => linhas.push("- " + p + ": " + c.carregado[p] + " cx"));
-  PESOS_VARIAVEIS.forEach(p => {
+  PESOS_VARIAVEIS_ORDENADOS.forEach(p => {
     const lista = c.pesos[p.nome] || [];
     if(lista.length){
       const total = lista.reduce((s,r)=>s+Number(r.peso||0),0);
@@ -682,7 +716,7 @@ function mostrarAba(nome){
 }
 function tabelaFalta(c){
   const produtos = [...new Set([...Object.keys(c.previsto), ...Object.keys(c.carregado)])]
-    .filter(p => Number(c.previsto[p]||0) > 0 || Number(c.carregado[p]||0) > 0).sort();
+    .filter(p => Number(c.previsto[p]||0) > 0 || Number(c.carregado[p]||0) > 0).sort(compararProdutos);
   if(!produtos.length) return '<p class="vazio">Nenhum previsto ainda. Envie a foto do planejamento ou lance o previsto manualmente na aba Foto/Falta.</p>';
   let html = '<table class="tabela-falta"><thead><tr><th>Produto</th><th>Prev.</th><th>Carr.</th><th>Falta</th></tr></thead><tbody>';
   produtos.forEach(p => {
@@ -774,12 +808,16 @@ function render(){
 function renderProdutos(c, lancavel){
   const busca = normalizar($("busca-produto").value || "");
   const soPrevistos = $("check-so-previstos").checked;
-  const lista = PRODUTOS.filter(p => {
+  const lista = PRODUTOS_ORDENADOS.filter(p => {
     if(busca && !normalizar(p).includes(busca)) return false;
     if(soPrevistos && !(Number(c.previsto[p]||0) > 0)) return false;
     return true;
   });
+  let grupoAtual = -1;
   $("lista-produtos").innerHTML = lista.length ? lista.map(p => {
+    const cabecalho = grupoProduto(p) !== grupoAtual
+      ? '<h3 class="grupo-produtos">' + GRUPOS_PRODUTOS[grupoAtual = grupoProduto(p)].rotulo + "</h3>"
+      : "";
     const prev = Number(c.previsto[p]||0), carr = Number(c.carregado[p]||0);
     const falta = Math.max(0, prev-carr);
     const variavel = VARIAVEL_POR_CATALOGO[p];
@@ -790,7 +828,7 @@ function renderProdutos(c, lancavel){
       : '<div class="stepper"><button type="button" data-menos="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Diminuir">−</button>' +
         '<input type="number" min="0" step="1" inputmode="numeric" value="' + carr + '" data-qtd="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Caixas de ' + esc(p) + '">' +
         '<button type="button" class="mais" data-mais="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Aumentar">+</button></div>';
-    return '<div class="produto"><div class="produto-info"><div class="produto-nome">' + esc(p) +
+    return cabecalho + '<div class="produto"><div class="produto-info"><div class="produto-nome">' + esc(p) +
       '</div><div class="produto-sub">' + sub + "</div></div>" + controle + "</div>";
   }).join("") : '<p class="vazio">Nenhum produto encontrado.</p>';
 
@@ -813,7 +851,7 @@ function alterarQtd(produto, delta){
   c.atualizadoEm = agoraISO(); salvar(); render();
 }
 function renderPesos(c, lancavel){
-  $("lista-pesos").innerHTML = PESOS_VARIAVEIS.map(p => {
+  $("lista-pesos").innerHTML = PESOS_VARIAVEIS_ORDENADOS.map(p => {
     const lista = c.pesos[p.nome] || [];
     const total = lista.reduce((s,r)=>s+Number(r.peso||0),0);
     const media = lista.length ? total/lista.length : 0;
@@ -933,7 +971,7 @@ function mostrarRevisao(revisao){
     return;
   }
   const opcoesProduto = '<option value="">Ignorar este item</option>' +
-    PRODUTOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
+    PRODUTOS_ORDENADOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
   const blocoNaoRec = naoRec.length
     ? '<div class="revisao-carga"><h3>Itens não reconhecidos no catálogo</h3>' +
       '<p class="meta">Escolha o produto correspondente ou deixe em “Ignorar este item”.</p>' +
@@ -948,7 +986,7 @@ function mostrarRevisao(revisao){
     '. Só foram lidas as colunas PEDIDOS CARGA. Corrija qualquer valor (0 remove o item). Cada carga vira um carregamento separado, sem reaproveitar saldo.</p>' +
     revisao.cargas.map((cg,ci) =>
       '<div class="revisao-carga"><h3>Carga ' + cg.numero + "</h3>" +
-      Object.entries(cg.itens).sort().map(([p,q]) =>
+      Object.entries(cg.itens).sort((a,b) => compararProdutos(a[0], b[0])).map(([p,q]) =>
         '<div class="revisao-linha"><span>' + esc(p) + '</span>' +
         '<input type="number" min="0" step="1" inputmode="numeric" value="' + q +
         '" data-revisao="' + ci + "|" + esc(p) + '" aria-label="Previsto de ' + esc(p) + ' na Carga ' + cg.numero + '"> cx</div>'
@@ -1007,7 +1045,7 @@ function pendencias(c){
   if(t.falta > 0) lista.push("Faltam " + t.falta + " caixa(s) para completar o previsto.");
   if(!c.placa) lista.push("Placa do caminhão está vazia.");
   if(!c.motorista) lista.push("Nome do motorista está vazio.");
-  PESOS_VARIAVEIS.forEach(p => {
+  PESOS_VARIAVEIS_ORDENADOS.forEach(p => {
     const prev = Number(c.previsto[p.catalogo]||0);
     const pesadas = (c.pesos[p.nome]||[]).length;
     if(prev > 0 && pesadas < prev)
@@ -1097,7 +1135,7 @@ function ligarEventos(){
     mostrarRevisao(parsePlanejamentoText($("texto-planejamento").value));
   });
   const manual = $("manual-produto");
-  manual.innerHTML = PRODUTOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
+  manual.innerHTML = PRODUTOS_ORDENADOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
   $("btn-manual-previsto").addEventListener("click", () => {
     const c = cargaSelecionada();
     if(!podeLancar(c)){ toast("Esta carga está bloqueada ou finalizada."); return; }
@@ -1180,7 +1218,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
 /* Exposto para testes locais automatizados. */
 window.__controleCargas = {
-  PRODUTOS, PESOS_VARIAVEIS, parsePlanejamentoText, parsePlanejamentoRows,
+  PRODUTOS, PRODUTOS_ORDENADOS, PESOS_VARIAVEIS, PESOS_VARIAVEIS_ORDENADOS,
+  GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
+  parsePlanejamentoText, parsePlanejamentoRows,
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
   adicionarPeso, removerPeso, dadosExcel, resumoTexto, finalizarCarga, pendencias,

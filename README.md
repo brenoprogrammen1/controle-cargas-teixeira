@@ -16,7 +16,7 @@ Aplicativo web (GitHub Pages) para controle de carregamento de cargas: produtos 
 2. **Arquivo do planejamento:** na aba Foto/Falta, suba o Planejamento Produtivo em **foto, PDF ou planilha Excel** (.xlsx, .xls ou .csv). O app lê **somente as colunas “PEDIDOS CARGA”** (ignora Fábrica, Estoque e Falta Produzir). Confira/corrija os valores, associe itens não reconhecidos ao produto certo (ou ignore) e aplique. Se o arquivo tiver Carga 1, 2, 3..., cada uma vira um carregamento separado. PDF escaneado sem texto não é lido — nesse caso envie foto ou lance manualmente.
 3. **Escolha a carga** em “Qual carga você vai lançar?”. O saldo de uma carga **não** abate a outra, e uma carga posterior fica **bloqueada** até a anterior ser completada ou finalizada (uma carga não atravessa a outra).
 4. Informe **placa, motorista e destino** na aba Carga.
-5. Conte as caixas na aba **Produtos** (busca + botões grandes de +/−).
+5. Conte as caixas na aba **Produtos** (busca + botões grandes de +/−). Os produtos aparecem ordenados por tipo: **Ralados** primeiro, **Manteigas** em segundo e **Queijos embalados** por último — a mesma ordem vale na conferência do planejamento, nos Pesos Variáveis e no relatório.
 6. Na aba **Pesos Variáveis**, digite o peso de **cada caixa** e toque em **+ Adicionar caixa**. Cada peso fica guardado um por um; registrar um peso novo não apaga os anteriores. Dá para corrigir ou remover um peso individual.
 7. Registre **incidentes** com hora, responsável, perdas e setor.
 8. **Excluir carga:** na aba Carga (ou no Histórico, na aba Relatório), toque em **🗑️ Excluir carga** para apagar uma carga errada ou de teste deste aparelho. O app mostra um resumo e pede confirmação; a exclusão é definitiva neste aparelho e apaga lançamentos, pesos e incidentes daquela carga. As outras cargas não são afetadas — se a excluída era a anterior pendente, a carga seguinte é liberada.
@@ -29,4 +29,4 @@ Aplicativo web (GitHub Pages) para controle de carregamento de cargas: produtos 
 - A **leitura da foto (OCR), do PDF, da planilha Excel e a geração do relatório** usam bibliotecas carregadas da internet (CDN), então precisam de conexão. Sem internet, lance o previsto manualmente na aba Foto/Falta.
 - A foto precisa estar reta e nítida; sempre confira os valores lidos antes de aplicar. Foto de tela com reflexo pode gerar leitura errada. PDF e Excel do planejamento são lidos direto das colunas “PEDIDOS CARGA”.
 - O login é só o **nome do responsável**, sem senha — serve para identificar quem lançou, não é proteção de acesso.
-- Esta é a versão oficial do aplicativo. A versão dentro do Muse não sincroniza com esta; não lance dados nas duas.
+- Esta é a versão oficial do aplicativo. A versão dentro do Muse tem as mesmas funcionalidades e a mesma ordenação de produtos, mas os **dados não sincronizam** entre as duas (aqui ficam no navegador de cada aparelho; lá, no Muse) — não lance a mesma carga nas duas.

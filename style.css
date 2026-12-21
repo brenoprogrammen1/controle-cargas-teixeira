@@ -63,6 +63,8 @@ html[data-theme="dark"] .resumo-item.destaque strong{color:#ff8fa3}
 .carga-chip.finalizada{border-color:var(--ok)}
 .selo{display:inline-block;font-size:12px;font-weight:800;border-radius:99px;padding:2px 8px;background:var(--vermelho);color:#fff;vertical-align:middle}
 .selo.ok{background:var(--ok)} .selo.cinza{background:var(--muted)}
+.grupo-produtos{margin:18px 0 2px;padding:8px 12px;background:var(--vermelho);color:#fff;border-radius:10px;font-size:16px}
+.grupo-produtos:first-child{margin-top:6px}
 .produto{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--borda)}
 .produto:last-child{border-bottom:0}
 .produto-info{flex:1;min-width:0}
