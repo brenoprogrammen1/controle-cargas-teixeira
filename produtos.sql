@@ -2,6 +2,10 @@
 -- Fonte da base consultada na importação do Planejamento Produtivo:
 -- o app lê o CÓDIGO da linha e consulta SELECT nome FROM produtos WHERE codigo = ?
 -- Produto sem código conhecido fica com codigo NULL e continua casando pelo nome.
+-- Alias (confirmado pelo Brenno em 2026-12-22): as 4 entradas sem peso são o
+-- mesmo produto físico das entradas com código/peso; produtos_alias liga o
+-- nome antigo ao código canônico sem apagar a entrada do catálogo.
+-- Cobertura: 62 de 68 entradas com código ligado (58 diretos + 4 alias).
 -- Gerado a partir do catálogo do app; não editar à mão sem atualizar o app.js.
 CREATE TABLE IF NOT EXISTS produtos (
   codigo TEXT PRIMARY KEY,
@@ -79,3 +83,15 @@ INSERT INTO produtos (codigo, nome, grupo, ordem) VALUES
   ('991702', 'Q PARMESAO CUNHA 180G RESERVA', 'embalados', 66),
   (NULL, 'Q. PARMESÃO PREMIUM CUNHA TEIXEIRA', 'embalados', 67),
   ('991900', 'Q COALHO ESPETO 7X300G TEIXEIRA', 'embalados', 68);
+
+CREATE TABLE IF NOT EXISTS produtos_alias (
+  nome_alias    TEXT PRIMARY KEY,
+  codigo        TEXT NOT NULL,
+  nome_canonico TEXT NOT NULL
+);
+DELETE FROM produtos_alias;
+INSERT INTO produtos_alias (nome_alias, codigo, nome_canonico) VALUES
+  ('Q. PARMESÃO FORMA TEIXEIRA', '991403', 'Q PARMESAO FORMA 5KG TEIXEIRA'),
+  ('Q. PARMESÃO CUNHA TEIXEIRA', '991413', 'Q PARMESAO CUNHA 180G TEIXEIRA'),
+  ('Q. MONTANHES FORMA TEIXEIRA', '991414', 'Q MONTANHES FORMA 5KG TEIXEIRA'),
+  ('Q. MONTANHES CUNHA TEIXEIRA', '991415', 'Q MONTANHES CUNHA 350G TEIXEIRA');

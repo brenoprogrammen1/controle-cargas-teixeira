@@ -344,7 +344,7 @@ function removerPeso(carga, produtoVariavel, indice){
    Foto/Falta avisa qual base está ativa. A mesma base está versionada em
    produtos.sql no repositório. Produto sem código conhecido fica com
    codigo null e continua casando pelo nome, com as travas de variante. */
-const MARCADOR_BANCO_SQL = "banco-sql-produtos-2026-12-22";
+const MARCADOR_BANCO_SQL = "banco-sql-produtos-alias-2026-12-22";
 /* [codigo|null, nome no catálogo, grupo] — ordem do catálogo de 68. */
 const PRODUTOS_SQL_SEED = [
   ["990004", "Q. R. TRAD TEIXEIRA 10X100G T", "ralados"],
@@ -420,7 +420,37 @@ const CODIGO_PARA_CATALOGO = {};
 PRODUTOS_SQL_SEED.forEach(([codigo, nome]) => {
   if(codigo) CODIGO_PARA_CATALOGO[codigo] = nome;
 });
+/* Alias confirmados pelo Brenno em 2026-12-22: as entradas sem peso são o
+   MESMO produto físico das entradas com código/peso. As entradas antigas
+   continuam no catálogo (contagens já lançadas nelas são preservadas), mas
+   importação/busca/lançamento novo resolvem sempre para o canônico, para
+   não dividir a contagem do mesmo físico em duas entradas. */
+const PRODUTOS_ALIAS = [
+  ["Q. PARMESÃO FORMA TEIXEIRA", "991403", "Q PARMESAO FORMA 5KG TEIXEIRA"],
+  ["Q. PARMESÃO CUNHA TEIXEIRA", "991413", "Q PARMESAO CUNHA 180G TEIXEIRA"],
+  ["Q. MONTANHES FORMA TEIXEIRA", "991414", "Q MONTANHES FORMA 5KG TEIXEIRA"],
+  ["Q. MONTANHES CUNHA TEIXEIRA", "991415", "Q MONTANHES CUNHA 350G TEIXEIRA"]
+];
+const ALIAS_POR_NOME = {};
+const ALIAS_POR_CANONICO = {};
+PRODUTOS_ALIAS.forEach(([alias, codigo, canonico]) => {
+  ALIAS_POR_NOME[normalizar(alias)] = { alias, codigo, canonico };
+  (ALIAS_POR_CANONICO[canonico] = ALIAS_POR_CANONICO[canonico] || []).push(alias);
+});
+function produtoCanonico(nome){
+  const reg = ALIAS_POR_NOME[normalizar(nome)];
+  return reg ? reg.canonico : nome;
+}
+function codigoDoProduto(nome){
+  const canonico = produtoCanonico(nome);
+  const reg = PRODUTOS_SQL_SEED.find(r => r[1] === canonico);
+  return reg ? reg[0] : null;
+}
 const CONSULTA_SQL_PRODUTO = "SELECT nome, grupo FROM produtos WHERE codigo = ?";
+const CONSULTA_SQL_ALIAS =
+  "SELECT p.nome AS nome, p.grupo AS grupo, a.codigo AS codigo " +
+  "FROM produtos_alias a JOIN produtos p ON p.codigo = a.codigo " +
+  "WHERE a.nome_alias = ?";
 let bancoSqlProdutos = null;      // instância SQLite (sql.js) quando pronta
 let estadoBancoSql = "embutido";  // embutido | carregando | sql | fallback
 let promessaBancoSql = null;
@@ -443,19 +473,37 @@ function consultarProdutoPorCodigo(codigo){
   const reg = PRODUTOS_SQL_SEED.find(r => r[0] === cod);
   return reg ? { codigo: reg[0], nome: reg[1], grupo: reg[2] } : null;
 }
+function consultarProdutoPorNome(nome){
+  const reg = ALIAS_POR_NOME[normalizar(nome)];
+  if(!reg) return null;
+  if(bancoSqlProdutos){
+    try{
+      const stmt = bancoSqlProdutos.prepare(CONSULTA_SQL_ALIAS);
+      try{
+        stmt.bind([reg.alias]);
+        if(stmt.step()){
+          const linha = stmt.getAsObject();
+          return { codigo: linha.codigo, nome: linha.nome, grupo: linha.grupo, alias: reg.alias };
+        }
+      }finally{ stmt.free(); }
+    }catch(err){ /* cai para a base embutida, mesmo resultado */ }
+  }
+  const canonico = consultarProdutoPorCodigo(reg.codigo);
+  return canonico ? { ...canonico, alias: reg.alias } : null;
+}
 function atualizarStatusBancoSql(){
   const el = typeof document !== "undefined" &&
     document.getElementById("banco-produtos-status");
   if(!el) return;
-  const comCodigo = PRODUTOS_SQL_SEED.filter(r => r[0]).length;
+  const comCodigo = PRODUTOS_SQL_SEED.filter(r => r[0]).length + PRODUTOS_ALIAS.length;
   el.textContent = estadoBancoSql === "sql"
     ? "Banco de produtos SQL ativo (SQLite no aparelho): " + comCodigo +
-      " produtos com código. Na importação, o código manda e o nome lido é ignorado."
+      " de " + PRODUTOS.length + " produtos com código ligado. Na importação, o código manda e o nome lido é ignorado."
     : estadoBancoSql === "fallback"
       ? "Banco de produtos embutido ativo (o SQLite não carregou — sem internet?): " +
-        comCodigo + " produtos com código, consulta pelo código igual."
+        comCodigo + " de " + PRODUTOS.length + " produtos com código ligado, consulta pelo código igual."
       : "Banco de produtos: " + comCodigo +
-        " produtos com código. Na importação, o código manda e o nome lido é ignorado.";
+        " de " + PRODUTOS.length + " produtos com código ligado. Na importação, o código manda e o nome lido é ignorado.";
 }
 function inicializarBancoSqlProdutos(){
   if(promessaBancoSql) return promessaBancoSql;
@@ -472,6 +520,15 @@ function inicializarBancoSqlProdutos(){
       db.run("CREATE TABLE produtos (" +
         "codigo TEXT PRIMARY KEY, nome TEXT NOT NULL, " +
         "grupo TEXT NOT NULL, ordem INTEGER NOT NULL)");
+      db.run("CREATE TABLE produtos_alias (" +
+        "nome_alias TEXT PRIMARY KEY, codigo TEXT NOT NULL, " +
+        "nome_canonico TEXT NOT NULL)");
+      const insertAlias = db.prepare(
+        "INSERT INTO produtos_alias (nome_alias, codigo, nome_canonico) VALUES (?, ?, ?)");
+      try{
+        PRODUTOS_ALIAS.forEach(([alias, codigo, canonico]) =>
+          insertAlias.run([alias, codigo, canonico]));
+      }finally{ insertAlias.free(); }
       const insert = db.prepare(
         "INSERT INTO produtos (codigo, nome, grupo, ordem) VALUES (?, ?, ?, ?)");
       try{
@@ -583,6 +640,8 @@ function gruposTamanho(tokens){
   return grupos;
 }
 function casarPorNome(textoNome){
+  const doAlias = consultarProdutoPorNome(textoNome);
+  if(doAlias) return { produto: doAlias.nome, nota: 1, segunda: 0, candidato: doAlias.nome };
   const linha = tokensProduto(textoNome);
   if(!linha.size) return { produto:null, nota:0, segunda:0 };
   const tsLinha = linha.has("T") ? "T" : (linha.has("S") ? "S" : null);
@@ -591,6 +650,7 @@ function casarPorNome(textoNome){
   const marcaLinha = marcaProduto(linha);
   const candidatos = [];
   PRODUTOS.forEach(p => {
+    if(ALIAS_POR_NOME[normalizar(p)]) return; /* alias resolve p/ canônico */
     const cat = TOKENS_CATALOGO[p];
     const tsCat = cat.has("T") ? "T" : (cat.has("S") ? "S" : null);
     if(tsLinha && tsCat !== tsLinha) return;
@@ -2112,7 +2172,12 @@ function criarCargasDoPlanejamento(revisao){
     .sort((a,b)=>a.numero-b.numero)
     .map(c => {
       const previsto = {};
-      Object.entries(c.itens).forEach(([p,q])=>{ if(Number(q)>0) previsto[p]=Number(q); });
+      Object.entries(c.itens).forEach(([p,q])=>{
+        if(Number(q)>0){
+          const canonico = produtoCanonico(p);
+          previsto[canonico] = (previsto[canonico]||0) + Number(q);
+        }
+      });
       return novaCarga({ grupoId, ordem:c.numero, numero:c.numero,
         rotulo:"Carga " + c.numero, previsto, destino:"" });
     });
@@ -2492,7 +2557,13 @@ function renderProdutos(c, lancavel){
   const busca = normalizar($("busca-produto").value || "");
   const soPrevistos = $("check-so-previstos").checked;
   const lista = PRODUTOS_ORDENADOS.filter(p => {
-    if(busca && !normalizar(p).includes(busca)) return false;
+    if(busca){
+      const codigo = codigoDoProduto(p) || "";
+      const aliases = ALIAS_POR_CANONICO[p] || [];
+      const achou = normalizar(p).includes(busca) || codigo.includes(busca) ||
+        aliases.some(a => normalizar(a).includes(busca));
+      if(!achou) return false;
+    }
     if(soPrevistos && !(Number(c.previsto[p]||0) > 0)) return false;
     return true;
   });
@@ -3225,9 +3296,10 @@ function ligarEventos(){
       $("manual-qtd").focus(); return;
     }
     const qtd = Math.min(1000000, Math.floor(Number($("manual-qtd").value)));
-    c.previsto[manual.value] = qtd;
+    const produtoManual = produtoCanonico(manual.value);
+    c.previsto[produtoManual] = qtd;
     c.atualizadoEm = agoraISO(); salvar(); render(); mostrarAba("foto");
-    toast("Previsto de " + manual.value + " definido para " + qtd + " cx nesta carga.");
+    toast("Previsto de " + produtoManual + " definido para " + qtd + " cx nesta carga.");
   });
   $("btn-incidente").addEventListener("click", () => {
     const c = cargaSelecionada();
@@ -3337,7 +3409,8 @@ window.__controleCargas = {
   GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
   parsePlanejamentoText, parsePlanejamentoPalavras, escolherMelhorLeitura, votarLeiturasFoto, escolherValorVotacao, marcarAbsurdosRevisao, motivosAbsurdoValor, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
   resumoLeitura, MARCADOR_IMPORTACAO, MARCADOR_BANCO_SQL, PRODUTOS_SQL_SEED,
-  consultarProdutoPorCodigo, inicializarBancoSqlProdutos, aguardarBancoSqlProdutos,
+  consultarProdutoPorCodigo, consultarProdutoPorNome, produtoCanonico, codigoDoProduto, PRODUTOS_ALIAS,
+  inicializarBancoSqlProdutos, aguardarBancoSqlProdutos,
   get estadoBancoSql(){ return estadoBancoSql; },
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
