@@ -333,29 +333,173 @@ function removerPeso(carga, produtoVariavel, indice){
    Usa SOMENTE as colunas PEDIDOS CARGA N. FABRICA/ESTOQUE/FALTA PRODUZIR são ignorados.
    Linha típica: CODIGO PRODUTO FABRICA ESTOQUE PEDIDOS1..N FALTA
    => os últimos (2 + N + 1) números inteiros da linha; pedidos = fatia do meio. */
+/* ---------- Banco de dados SQL de produtos (código -> nome) ----------
+   Pedido do Brenno: na importação, o app lê o CÓDIGO da linha e consulta o
+   banco (SELECT nome FROM produtos WHERE codigo = ?); o nome lido pelo
+   OCR/planilha NÃO identifica o produto quando há código — é ele que entra
+   em confusão. Só entram itens com quantidade pedida > 0 por carga.
+   No GitHub Pages (estático, sem servidor) o SQLite roda no navegador via
+   sql.js/WASM (CDN com SRI). Se o CDN falhar, a consulta cai para a mesma
+   base embutida abaixo: resultado idêntico para a equipe, e o status na aba
+   Foto/Falta avisa qual base está ativa. A mesma base está versionada em
+   produtos.sql no repositório. Produto sem código conhecido fica com
+   codigo null e continua casando pelo nome, com as travas de variante. */
+const MARCADOR_BANCO_SQL = "banco-sql-produtos-2026-12-22";
+/* [codigo|null, nome no catálogo, grupo] — ordem do catálogo de 68. */
+const PRODUTOS_SQL_SEED = [
+  ["990004", "Q. R. TRAD TEIXEIRA 10X100G T", "ralados"],
+  ["990005", "Q. R. TRAD TEIXEIRA 100X100G T", "ralados"],
+  ["990006", "Q. R. TRAD TEIXEIRA 100X100G S", "ralados"],
+  ["990022", "Q. R. TRAD TEIXEIRA 25X40G T", "ralados"],
+  ["990023", "Q. R. TRAD TEIXEIRA 250X40G T", "ralados"],
+  ["990024", "Q. R. TRAD TEIXEIRA 250X40G S", "ralados"],
+  ["990025", "Q. R. TRAD TEIXEIRA 10X100G T P80G L100G", "ralados"],
+  ["990026", "Q.R. TRAD TEIXEIRA 100X100G T P80G L100G", "ralados"],
+  ["990027", "Q.R. TRAD TEIXEIRA 100X100G S P80G L100G", "ralados"],
+  ["990019", "Q. R. TRAD. TEIXEIRA SACHET 125X8G S", "ralados"],
+  ["990021", "Q. R. TRAD. TEIXEIRA 12X10X8G (PACK)", "ralados"],
+  ["990010", "Q. R. GRANEL FINO INDUSTRIAL TEIX 25KG", "ralados"],
+  ["990007", "Q. R. GRANEL FINO TEIXEIRA 10X1KG", "ralados"],
+  ["991020", "Q. R. PREMIUM TEIXEIRA 25X40G T", "ralados"],
+  ["991021", "Q. R. PREMIUM TEIXEIRA 250X40G T", "ralados"],
+  ["991022", "Q. R. PREMIUM TEIXEIRA 250X40G S", "ralados"],
+  ["991002", "Q. R. PREM TEIXEIRA SACHET 100X10G CX", "ralados"],
+  ["991101", "Q. R. PREM POTE TEIXEIRA 15X100G", "ralados"],
+  ["991102", "Q. R. PREM POTE TEIXEIRA 60X100G", "ralados"],
+  ["991017", "Q. R. GROSSO TEIXEIRA 25X40G T", "ralados"],
+  ["991018", "Q. R. GROSSO TEIXEIRA 250X40G T", "ralados"],
+  ["991019", "Q. R. GROSSO TEIXEIRA 250X40G S", "ralados"],
+  ["991023", "Q. R. GROSSO MERCADAO 25X40G", "ralados"],
+  ["990058", "Q. R. MESTRE CUCA 25X40G T", "ralados"],
+  ["990059", "Q. R. MESTRE CUCA 250X40G T", "ralados"],
+  ["990060", "Q. R. MESTRE CUCA 250X40G S", "ralados"],
+  ["991300", "Q.R. BX TEOR GORDURA TEIXEIRA 25X40G T", "ralados"],
+  ["991301", "Q.R. BX TEOR GORDURA TEIXEIRA 250X40G T", "ralados"],
+  ["991302", "Q.R. BX TEOR GORDURA TEIXEIRA 250X40G S", "ralados"],
+  ["992000", "PETISCO DE QUEIJO TEIXEIRA 40G", "embalados"],
+  ["994010", "MANTEIGA TEIXEIRA 24X200G C/ SAL", "manteigas"],
+  ["994009", "MANTEIGA TEIXEIRA 12X500G C/ SAL", "manteigas"],
+  ["994017", "MANTEIGA BLOCO TEIXEIRA 5KG C/ SAL", "manteigas"],
+  ["996004", "MANTEIGA TABLETE TEIXEIRA 24X200G C/ SAL", "manteigas"],
+  ["994020", "MANTEIGA TEIXEIRA S/ SAL 24X200G PT", "manteigas"],
+  ["994019", "MANTEIGA TEIXEIRA S/ SAL 12X500G PT", "manteigas"],
+  [null, "MANTEIGA BLOCO TEIXEIRA 10KG C/ SAL", "manteigas"],
+  ["994018", "MANTEIGA BLOCO TEIXEIRA 5KG S/ SAL", "manteigas"],
+  ["996005", "MANTEIGA TABLETE TEIXEIRA 24X200G S/ SAL", "manteigas"],
+  ["994027", "MANTEIGA CREMOSA TEIXEIRA 24X200G C/ SAL", "manteigas"],
+  ["994026", "MANTEIGA CREMOSA TEIXEIRA 12X500G C/ SAL", "manteigas"],
+  ["994023", "MANTEMIX MESTRE CUCA 24X200G C/ SAL", "manteigas"],
+  [null, "MANTEIGA BLOCO TEIXEIRA 10KG S/ SAL", "manteigas"],
+  ["994024", "MANTEMIX MESTRE CUCA 12X500G C/ SAL", "manteigas"],
+  ["995000", "MANTEIGA ZERO/L. TEIXEIRA 24X200G C/ SAL", "manteigas"],
+  ["991601", "QUEIJO MINAS 24 PÇ", "embalados"],
+  ["991600", "QUEIJO MINAS 12 PÇ", "embalados"],
+  ["991403", "Q PARMESAO FORMA 5KG TEIXEIRA", "embalados"],
+  ["991414", "Q MONTANHES FORMA 5KG TEIXEIRA", "embalados"],
+  ["991415", "Q MONTANHES CUNHA 350G TEIXEIRA", "embalados"],
+  ["990061", "Q MONTANHES FORMA 5KG MESTRE CUCA", "embalados"],
+  ["990062", "Q MONTANHES CUNHA 350G MESTRE CUCA", "embalados"],
+  [null, "Q. PARMESÃO FORMA TEIXEIRA", "embalados"],
+  ["991701", "Q PROOSDIJ FORMA 5KG RESERVA", "embalados"],
+  [null, "Q. PARMESÃO CUNHA TEIXEIRA", "embalados"],
+  ["991703", "Q PARMESAO FORMA 5KG RESERVA", "embalados"],
+  [null, "Q. MONTANHES FORMA TEIXEIRA", "embalados"],
+  ["991801", "RICOTA FRESCA 400G TEIXEIRA - (CX C/28 UNID)", "embalados"],
+  [null, "Q. MONTANHES CUNHA TEIXEIRA", "embalados"],
+  ["991802", "RICOTA FRESCA 400G TEIXEIRA - (CX C/12 UNID)", "embalados"],
+  [null, "Q. TROPICAL FORMA MESTRE CUCA", "embalados"],
+  ["991700", "Q PROOSDIJ CUNHA 180G RESERVA", "embalados"],
+  [null, "Q. TROPICAL CUNHA MESTRE CUCA", "embalados"],
+  ["991413", "Q PARMESAO CUNHA 180G TEIXEIRA", "embalados"],
+  [null, "Q. PARMESÃO PREMIUM FORMA TEIXEIRA", "embalados"],
+  ["991702", "Q PARMESAO CUNHA 180G RESERVA", "embalados"],
+  [null, "Q. PARMESÃO PREMIUM CUNHA TEIXEIRA", "embalados"],
+  ["991900", "Q COALHO ESPETO 7X300G TEIXEIRA", "embalados"]
+];
 const CODIGO_PARA_CATALOGO = {};
-PESOS_VARIAVEIS.forEach(p => { CODIGO_PARA_CATALOGO[p.codigo] = p.catalogo; });
-Object.assign(CODIGO_PARA_CATALOGO, {
-  "990022":"Q. R. TRAD TEIXEIRA 25X40G T","991300":"Q.R. BX TEOR GORDURA TEIXEIRA 25X40G T",
-  "991002":"Q. R. PREM TEIXEIRA SACHET 100X10G CX","991020":"Q. R. PREMIUM TEIXEIRA 25X40G T",
-  "990004":"Q. R. TRAD TEIXEIRA 10X100G T","991017":"Q. R. GROSSO TEIXEIRA 25X40G T",
-  "990025":"Q. R. TRAD TEIXEIRA 10X100G T P80G L100G","990019":"Q. R. TRAD. TEIXEIRA SACHET 125X8G S",
-  "991023":"Q. R. GROSSO MERCADAO 25X40G","990058":"Q. R. MESTRE CUCA 25X40G T",
-  "990023":"Q. R. TRAD TEIXEIRA 250X40G T","990005":"Q. R. TRAD TEIXEIRA 100X100G T",
-  "991021":"Q. R. PREMIUM TEIXEIRA 250X40G T","990060":"Q. R. MESTRE CUCA 250X40G S",
-  "990024":"Q. R. TRAD TEIXEIRA 250X40G S","990006":"Q. R. TRAD TEIXEIRA 100X100G S",
-  "991302":"Q.R. BX TEOR GORDURA TEIXEIRA 250X40G S","991019":"Q. R. GROSSO TEIXEIRA 250X40G S",
-  "990026":"Q. R. TRAD TEIXEIRA 100X100G T P80G L100G","990059":"Q. R. MESTRE CUCA 250X40G T",
-  "991018":"Q. R. GROSSO TEIXEIRA 250X40G T","990027":"Q. R. TRAD TEIXEIRA 100X100G S P80G L100G",
-  "994010":"MANTEIGA TEIXEIRA 24X200G C/ SAL","994027":"MANTEIGA CREMOSA TEIXEIRA 24X200G C/ SAL",
-  "994009":"MANTEIGA TEIXEIRA 12X500G C/ SAL","994026":"MANTEIGA CREMOSA TEIXEIRA 12X500G C/ SAL",
-  "994020":"MANTEIGA TEIXEIRA S/ SAL 24X200G PT","996004":"MANTEIGA TABLETE TEIXEIRA 24X200G C/ SAL",
-  "995000":"MANTEIGA ZERO/L. TEIXEIRA 24X200G C/ SAL","996005":"MANTEIGA TABLETE TEIXEIRA 24X200G S/ SAL",
-  "994023":"MANTEMIX MESTRE CUCA 24X200G C/ SAL","994019":"MANTEIGA TEIXEIRA S/ SAL 12X500G PT",
-  "994024":"MANTEMIX MESTRE CUCA 12X500G C/ SAL","991900":"Q COALHO ESPETO 7X300G TEIXEIRA",
-  "991413":"Q PARMESAO CUNHA 180G TEIXEIRA","991700":"Q PROOSDIJ CUNHA 180G RESERVA",
-  "991702":"Q PARMESAO CUNHA 180G RESERVA"
+PRODUTOS_SQL_SEED.forEach(([codigo, nome]) => {
+  if(codigo) CODIGO_PARA_CATALOGO[codigo] = nome;
 });
+const CONSULTA_SQL_PRODUTO = "SELECT nome, grupo FROM produtos WHERE codigo = ?";
+let bancoSqlProdutos = null;      // instância SQLite (sql.js) quando pronta
+let estadoBancoSql = "embutido";  // embutido | carregando | sql | fallback
+let promessaBancoSql = null;
+function consultarProdutoPorCodigo(codigo){
+  if(codigo == null || String(codigo).trim() === "") return null;
+  const cod = String(codigo).trim();
+  if(bancoSqlProdutos){
+    try{
+      const stmt = bancoSqlProdutos.prepare(CONSULTA_SQL_PRODUTO);
+      try{
+        stmt.bind([cod]);
+        if(stmt.step()){
+          const linha = stmt.getAsObject();
+          return { codigo: cod, nome: linha.nome, grupo: linha.grupo };
+        }
+        return null;
+      }finally{ stmt.free(); }
+    }catch(err){ /* cai para a base embutida, mesmo resultado */ }
+  }
+  const reg = PRODUTOS_SQL_SEED.find(r => r[0] === cod);
+  return reg ? { codigo: reg[0], nome: reg[1], grupo: reg[2] } : null;
+}
+function atualizarStatusBancoSql(){
+  const el = typeof document !== "undefined" &&
+    document.getElementById("banco-produtos-status");
+  if(!el) return;
+  const comCodigo = PRODUTOS_SQL_SEED.filter(r => r[0]).length;
+  el.textContent = estadoBancoSql === "sql"
+    ? "Banco de produtos SQL ativo (SQLite no aparelho): " + comCodigo +
+      " produtos com código. Na importação, o código manda e o nome lido é ignorado."
+    : estadoBancoSql === "fallback"
+      ? "Banco de produtos embutido ativo (o SQLite não carregou — sem internet?): " +
+        comCodigo + " produtos com código, consulta pelo código igual."
+      : "Banco de produtos: " + comCodigo +
+        " produtos com código. Na importação, o código manda e o nome lido é ignorado.";
+}
+function inicializarBancoSqlProdutos(){
+  if(promessaBancoSql) return promessaBancoSql;
+  estadoBancoSql = "carregando";
+  promessaBancoSql = (async () => {
+    try{
+      if(typeof initSqlJs === "undefined") await garantirBiblioteca("sqljs");
+      if(typeof initSqlJs === "undefined") throw new Error("sql.js não carregou");
+      const SQL = await initSqlJs({
+        locateFile: arquivo =>
+          "https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/" + arquivo
+      });
+      const db = new SQL.Database();
+      db.run("CREATE TABLE produtos (" +
+        "codigo TEXT PRIMARY KEY, nome TEXT NOT NULL, " +
+        "grupo TEXT NOT NULL, ordem INTEGER NOT NULL)");
+      const insert = db.prepare(
+        "INSERT INTO produtos (codigo, nome, grupo, ordem) VALUES (?, ?, ?, ?)");
+      try{
+        PRODUTOS_SQL_SEED.forEach(([codigo, nome, grupo], i) =>
+          insert.run([codigo, nome, grupo, i + 1]));
+      }finally{ insert.free(); }
+      bancoSqlProdutos = db;
+      estadoBancoSql = "sql";
+    }catch(err){
+      bancoSqlProdutos = null;
+      estadoBancoSql = "fallback";
+    }
+    atualizarStatusBancoSql();
+    return estadoBancoSql;
+  })();
+  return promessaBancoSql;
+}
+/* Antes de importar, dá uma chance curta ao SQLite subir; se não subir, a
+   consulta usa a base embutida (mesmo resultado, sem travar a importação). */
+async function aguardarBancoSqlProdutos(ms){
+  try{
+    await Promise.race([
+      inicializarBancoSqlProdutos(),
+      new Promise(resolve => setTimeout(resolve, ms || 4000))
+    ]);
+  }catch(err){}
+  return estadoBancoSql;
+}
 /* Marcador da leitura reforçada do planejamento (foto/PDF/Excel). */
 const MARCADOR_IMPORTACAO = "importacao-planejamento-v2-2026-12-21";
 
@@ -504,7 +648,9 @@ function nomeDaLinha(texto){
 }
 function casarProduto(textoLinha){
   const codigo = extrairCodigo(textoLinha);
-  if(codigo && CODIGO_PARA_CATALOGO[codigo]) return CODIGO_PARA_CATALOGO[codigo];
+  /* Código manda: consulta o banco SQL e ignora o nome lido. */
+  const doBanco = codigo && consultarProdutoPorCodigo(codigo);
+  if(doBanco) return doBanco.nome;
   const resultado = casarPorNome(nomeDaLinha(textoLinha));
   if(!resultado.produto) return null;
   /* Código presente mas fora do mapa (produto novo ou leitura errada):
@@ -524,11 +670,16 @@ function tokenNumero(bruto){
   t = t.replace(/^[—–−]/,"-");
   if(/^-?\d{1,3}(\.\d{3})+$/.test(t)) return sinal * Number(t.replace(/\./g,""));
   if(/^-?\d+$/.test(t)) return sinal * Number(t);
-  /* Zero/um lidos como letra, só em token puramente numérico. */
-  if(/^-?[0-9OIl|]+$/.test(t) && /[0-9O]/.test(t)){
-    const convertido = t.replace(/O/g,"0").replace(/[Il|]/g,"1");
+  /* Zero/um lidos como letra, só em token puramente numérico.
+     O OCR real lê a coluna de zeros como "o" minúsculo. */
+  if(/^-?[0-9OoIl|]+$/.test(t) && /[0-9Oo]/.test(t)){
+    const convertido = t.replace(/[Oo]/g,"0").replace(/[Il|]/g,"1");
     if(/^-?\d+$/.test(convertido)) return sinal * Number(convertido);
   }
+  /* Letra colada no número pela borda da célula ("a15", "a33" no OCR real).
+     Dimensão do nome ("25X40", "L100G") não casa: tem X ou termina em letra. */
+  const coladoLetra = t.match(/^[A-Za-z]{1,2}(\d{1,6})$/);
+  if(coladoLetra) return sinal * Number(coladoLetra[1]);
   return null;
 }
 /* Extrai a sequência numérica do fim da linha (FABRICA ESTOQUE PEDIDOS... FALTA),
@@ -538,6 +689,7 @@ function extrairNumerosFinais(linha){
   const tokens = String(linha||"").trim().split(/\s+/).filter(Boolean);
   const finais = [];
   let i = tokens.length - 1;
+  let lixoPulado = 0;
   while(i >= 0){
     const bruto = tokens[i];
     if(/^[|()[\]{};:,]+$/.test(bruto)){ i--; continue; }
@@ -545,10 +697,24 @@ function extrairNumerosFinais(linha){
       if(finais.length) finais[0] = -Math.abs(finais[0]);
       i--; continue;
     }
+    if(/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(bruto.replace(/^[|()[\]{};:,]+|[|()[\]{};:,]+$/g,"")))
+      break; // código do produto, não quantidade
     const numero = tokenNumero(bruto);
     if(numero !== null){ finais.unshift(numero); i--; continue; }
     const colado = bruto.match(/^([A-Za-zÀ-ÿ.]{2,})(\d{1,6})$/);
-    if(colado && finais.length){ finais.unshift(Number(colado[2])); i--; }
+    if(colado && finais.length && !/\d[Xx]\d/.test(bruto)){
+      finais.unshift(Number(colado[2])); i--; continue;
+    }
+    /* Lixo curto do OCR entre/depois das colunas ("oa", "ag", "EE", "SC",
+       "Beex" no fim): pula sem perder os números. Palavra longa ou dimensão
+       do nome ("25X40G", "TEIXEIRA") encerra a cauda numérica. */
+    const limpo = bruto.replace(/^[|()[\]{};:,]+|[|()[\]{};:,]+$/g,"");
+    const ehLixoCurto = /^[A-Za-zÀ-ÿ]{1,3}$/.test(limpo);
+    const ehLixoFinal = !finais.length && lixoPulado < 2 &&
+      /^[A-Za-zÀ-ÿ]{1,5}$/.test(limpo);
+    if((ehLixoCurto || ehLixoFinal) && lixoPulado < 6){
+      lixoPulado++; i--; continue;
+    }
     break;
   }
   return finais;
@@ -569,8 +735,13 @@ function detectarQtdCargas(texto, linhas){
   /* Cabeçalho em duas linhas: "PEDIDOS CARGA" repetido, número na linha de baixo.
      Conta repetições por linha (as tabelas empilhadas repetem o cabeçalho). */
   (linhas || String(texto||"").split(/\r?\n/)).forEach(linha => {
-    const mencoes = (normalizar(corrigirPalavrasOCR(linha)).match(/PEDIDOS CARGA/g) || []).length;
+    const normLinha = normalizar(corrigirPalavrasOCR(linha));
+    const mencoes = (normLinha.match(/PEDIDOS CARGA/g) || []).length;
     if(mencoes >= 2) qtd = Math.max(qtd, mencoes);
+    /* Cabeçalho garbled ("PEDIDOS" some, sobra "CARGA 1 ... CARGA 4"). */
+    const cargas = (normLinha.match(/\bCARGA\b/g) || []).length;
+    if(cargas >= 2 && /PEDIDOS|FABRICA|ESTOQUE|FALTA/.test(normLinha))
+      qtd = Math.max(qtd, cargas);
   });
   /* Sem cabeçalho legível, infere pelo padrão das linhas de produto:
      FABRICA ESTOQUE PEDIDOS(1..N) FALTA => N = números - 3. */
@@ -651,8 +822,8 @@ function parsePlanejamentoText(texto, origem){
       pedidos = finais.slice(finais.length-esperado+2, finais.length-1);
     } else if(finais.length === esperado - 1){
       pedidos = finais.slice(2); // falta a coluna FALTA (linha cortada no fim)
-    } else if(finais.length === qtdCargas){
-      pedidos = finais; // linha já só com pedidos
+    } else if(finais.length === qtdCargas && !codigo){
+      pedidos = finais; // linha já só com pedidos (sem código/fábrica)
     } else if(finais.length > qtdCargas){
       pedidos = finais.slice(2, 2+qtdCargas); // cortada: primeiras cargas valem
     }
@@ -662,19 +833,26 @@ function parsePlanejamentoText(texto, origem){
       /* Texto solto sem código e sem quantidades não vira item. */
       if(!codigo && !Object.keys(valores).length) return;
       naoReconhecidos.push({ codigo: codigo||"",
-        produto: nomeDaLinha(linha).slice(0,90) || linha.slice(0,90), valores });
+        produto: nomeDaLinha(linha).slice(0,90) || linha.slice(0,90), valores,
+        qtdCargas });
       return;
     }
-    if(codigo && CODIGO_PARA_CATALOGO[codigo]){
+    if(codigo && consultarProdutoPorCodigo(codigo)){
       const porNome = casarPorNome(nomeDaLinha(linha));
       if(porNome.produto && porNome.produto !== produto && porNome.nota >= 0.85)
         avisos.push("Código " + codigo + " é " + produto +
           ", mas o nome lido parece " + porNome.produto + ". Confira na conferência.");
     }
     if(!pedidos || finais.length < 3){
-      naoReconhecidos.push({ codigo: codigo||"",
-        produto: (nomeDaLinha(linha).slice(0,80) || produto) + " (sem quantidades lidas)",
-        valores: {} });
+      /* Produto resolvido (pelo código, via banco SQL, ou pelo nome), mas as
+         quantidades não alinharam: continua visível na conferência, já
+         selecionado, para digitar as quantidades — nunca some nem chuta
+         coluna. Os números lidos vão junto para a pessoa conferir. */
+      naoReconhecidos.push({ codigo: codigo||"", produto,
+        produtoCatalogo: produto, nomeLido: nomeDaLinha(linha).slice(0,90),
+        semQuantidades: true, numerosLidos: finais, qtdCargas,
+        valores: Object.fromEntries(
+          Array.from({length:qtdCargas}, (_,i)=>[i+1, 0])) });
       return;
     }
     /* Linha repetida idêntica (OCR em faixas sobrepostas / tabela colada 2x):
@@ -696,6 +874,221 @@ function parsePlanejamentoText(texto, origem){
   return { qtdCargas, origem: origem||"texto/foto", naoReconhecidos, avisos,
     versaoLeitura: MARCADOR_IMPORTACAO,
     cargas: cargas.filter(c => Object.keys(c.itens).length) };
+}
+/* ---------- Leitura por coordenadas (foto OCR / PDF) ----------
+   O texto puro perde o alinhamento das colunas quando o OCR dropa um zero
+   ou garbla um número ("a15", "o", "Beex"). Com as palavras e suas caixas
+   (bbox do Tesseract / itens do PDF), cada número é atribuído à coluna pela
+   posição X do cabeçalho: só PEDIDOS CARGA N conta; FABRICA, ESTOQUE e
+   FALTA PRODUZIR são faixas ignoradas. O produto vem da consulta SQL pelo
+   código; o nome lido só entra se não houver código conhecido. */
+function parsePlanejamentoPalavras(palavrasBrutas, origem){
+  const palavras = (palavrasBrutas || [])
+    .map(p => {
+      const b = p && (p.bbox || p);
+      const texto = String((p && (p.text != null ? p.text : p.str)) || "").trim();
+      if(!texto || !b || ![b.x0,b.y0,b.x1,b.y1].every(v => isFinite(Number(v))))
+        return null;
+      return { texto, x0:Number(b.x0), y0:Number(b.y0),
+               x1:Number(b.x1), y1:Number(b.y1),
+               cx:(Number(b.x0)+Number(b.x1))/2,
+               cy:(Number(b.y0)+Number(b.y1))/2,
+               altura:Math.max(1, Number(b.y1)-Number(b.y0)) };
+    })
+    .filter(Boolean)
+    .sort((a,b) => (a.cy - b.cy) || (a.x0 - b.x0));
+  const vazio = { qtdCargas:0, origem: origem||"foto do planejamento",
+    naoReconhecidos:[], avisos:[], versaoLeitura: MARCADOR_IMPORTACAO,
+    cargas:[], porCoordenadas:true };
+  if(!palavras.length) return vazio;
+  const normPalavra = p => normalizar(corrigirPalavrasOCR(p.texto));
+  const alturas = palavras.map(p => p.altura).sort((a,b)=>a-b);
+  const alturaMediana = alturas[Math.floor(alturas.length/2)] || 10;
+
+  /* Âncoras de cabeçalho: "PEDIDOS CARGA" (+ número na mesma linha ou logo
+     abaixo, ex.: "1 (CX)"), FABRICA, ESTOQUE, FALTA. Tabelas empilhadas
+     repetem o cabeçalho: cada faixa de Y vira uma tabela. */
+  const ancoras = [];
+  palavras.forEach((p, i) => {
+    const n = normPalavra(p);
+    if(n === "FABRICA" || n === "ESTOQUE" || n === "FALTA"){
+      ancoras.push({ tipo:n.toLowerCase(), cx:p.cx, cy:p.cy, y1:p.y1 });
+      return;
+    }
+    if(n !== "PEDIDOS") return;
+    const vizinha = palavras.slice(i+1, i+6).find(q =>
+      Math.abs(q.cy - p.cy) <= alturaMediana && q.x0 >= p.x0 - alturaMediana);
+    let fimX = p.x1, numero = null;
+    if(vizinha && normPalavra(vizinha) === "CARGA"){
+      fimX = vizinha.x1;
+      const depois = palavras.filter(q => q !== p && q !== vizinha &&
+        Math.abs(q.cy - p.cy) <= alturaMediana && q.x0 >= vizinha.x1 - 2 &&
+        q.x0 <= vizinha.x1 + alturaMediana * 4);
+      const numPalavra = depois.find(q => /^\d{1,2}$/.test(q.texto.trim()));
+      if(numPalavra){ numero = Number(numPalavra.texto.trim()); fimX = numPalavra.x1; }
+    }
+    if(numero == null){
+      /* Número na linha de baixo, sob o cabeçalho ("1 (CX)"). */
+      const abaixo = palavras.filter(q =>
+        q.cy > p.cy + alturaMediana * 0.4 &&
+        q.cy < p.cy + alturaMediana * 2.6 &&
+        q.cx >= p.x0 - alturaMediana && q.cx <= fimX + alturaMediana * 2 &&
+        /^\d{1,2}$/.test(q.texto.trim()));
+      if(abaixo.length) numero = Number(abaixo[0].texto.trim());
+    }
+    ancoras.push({ tipo:"pedidos", numero,
+      cx:(p.x0 + fimX)/2, cy:p.cy, y1:p.y1 });
+  });
+  const pedidosAncoras = ancoras.filter(a => a.tipo === "pedidos");
+  if(!pedidosAncoras.length) return vazio;
+
+  /* Agrupa âncoras em tabelas por Y (cabeçalhos empilhados). */
+  const tabelas = [];
+  ancoras.sort((a,b) => (a.cy - b.cy) || (a.cx - b.cx)).forEach(a => {
+    let t = tabelas.find(t => Math.abs(t.cy - a.cy) <= alturaMediana * 1.6);
+    if(!t){ t = { cy:a.cy, colunas:[] }; tabelas.push(t); }
+    t.colunas.push(a);
+    t.cy = Math.min(t.cy, a.cy);
+  });
+  tabelas.sort((a,b) => a.cy - b.cy);
+  tabelas.forEach((t, ti) => {
+    t.yInicio = t.cy;
+    t.yFim = ti + 1 < tabelas.length ? tabelas[ti+1].cy : Infinity;
+    /* Sem número legível, a ordem esquerda->direita numera as cargas. */
+    let proximo = 1;
+    t.colunas.filter(c => c.tipo === "pedidos")
+      .sort((a,b) => a.cx - b.cx)
+      .forEach(c => { if(!c.numero || c.numero < 1 || c.numero > 9) c.numero = proximo; proximo = Math.max(proximo, c.numero + 1); });
+    /* Fronteiras entre colunas vizinhas (inclui as ignoradas, para o número
+       de FABRICA/ESTOQUE/FALTA nunca cair numa coluna de pedidos). */
+    t.colunas.sort((a,b) => a.cx - b.cx);
+    t.colunas.forEach((c, ci) => {
+      c.xMin = ci === 0 ? -Infinity : (t.colunas[ci-1].cx + c.cx)/2;
+      c.xMax = ci === t.colunas.length - 1 ? Infinity : (c.cx + t.colunas[ci+1].cx)/2;
+    });
+  });
+  const qtdCargas = Math.max(...tabelas.flatMap(t =>
+    t.colunas.filter(c => c.tipo === "pedidos").map(c => c.numero)), 1);
+
+  /* Linhas: palavras abaixo do cabeçalho da tabela, agrupadas por Y. */
+  const porNumero = {}, naoReconhecidos = [], avisos = [];
+  const vistos = new Set();
+  tabelas.forEach(t => {
+    const daTabela = palavras.filter(p =>
+      p.cy > t.cy + alturaMediana * 0.8 && p.cy < t.yFim);
+    const linhas = [];
+    daTabela.forEach(p => {
+      let linha = linhas.find(l =>
+        Math.abs(l.cy - p.cy) <= Math.max(alturaMediana * 0.7, p.altura * 0.7));
+      if(!linha){ linha = { cy:p.cy, palavras:[] }; linhas.push(linha); }
+      linha.palavras.push(p);
+    });
+    linhas.sort((a,b) => a.cy - b.cy).forEach(linha => {
+      const ps = linha.palavras.sort((a,b) => a.x0 - b.x0);
+      const textoLinha = ps.map(p => p.texto).join(" ");
+      const norm = normalizar(textoLinha);
+      if(/^(CODIGO|PRODUTO)\b/.test(norm)) return;
+      /* Segunda linha do cabeçalho ("1 (CX) 2 (CX) ...") não é produto. */
+      if(ps.every(p => /^\(?CX\)?$/i.test(p.texto.trim()) ||
+          /^\d{1,2}$/.test(p.texto.trim()) ||
+          /^(FABRICA|ESTOQUE|FALTA|PRODUZIR|PEDIDOS|CARGA)$/.test(normPalavra(p))))
+        return;
+      if(/\b(TOTAL|SUBTOTAL)\b/.test(nomeDaLinha(textoLinha).toUpperCase())) return;
+      const codigo = extrairCodigo(textoLinha);
+      /* Quantidades: palavras numéricas dentro da faixa X de cada coluna
+         PEDIDOS CARGA. Milhar partido ("1 234") junta; sinal "-" colado à
+         esquerda negativiza; só quantidade > 0 entra. */
+      const valores = {}, numerosLidos = [];
+      let leuNumeroPedidos = false;
+      t.colunas.filter(c => c.tipo === "pedidos").forEach(col => {
+        const naColuna = ps.filter(p => p.cx >= col.xMin && p.cx < col.xMax);
+        const numeros = [];
+        naColuna.forEach(p => {
+          if(/^[—–−-]$/.test(p.texto.trim())){
+            if(numeros.length) numeros[numeros.length-1] =
+              -Math.abs(numeros[numeros.length-1]);
+            return;
+          }
+          const n = tokenNumero(p.texto);
+          if(n !== null && !/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim()))
+            numeros.push(n);
+        });
+        let qtd = null;
+        if(numeros.length === 1) qtd = numeros[0];
+        else if(numeros.length >= 2){
+          /* "1 234" = 1234; senão fica o maior módulo e avisa. */
+          if(numeros.length === 2 && numeros[0] > 0 && numeros[0] < 100 &&
+             numeros[1] >= 100 && numeros[1] <= 999)
+            qtd = numeros[0] * 1000 + numeros[1];
+          else {
+            qtd = numeros.reduce((m,n) => Math.abs(n) > Math.abs(m) ? n : m, 0);
+            avisos.push("Dois números na mesma coluna (Carga " + col.numero +
+              ") de " + (codigo || nomeDaLinha(textoLinha).slice(0,40)) +
+              ": confira na conferência.");
+          }
+        }
+        if(qtd !== null){
+          leuNumeroPedidos = true;
+          numerosLidos.push(qtd);
+          if(qtd > 0) valores[col.numero] = (valores[col.numero]||0) + qtd;
+        }
+      });
+      const doBanco = codigo && consultarProdutoPorCodigo(codigo);
+      const produto = doBanco ? doBanco.nome : casarProduto(textoLinha);
+      if(!produto){
+        if(!codigo && !Object.keys(valores).length) return; // rodapé/texto solto
+        naoReconhecidos.push({ codigo: codigo||"",
+          produto: nomeDaLinha(textoLinha).slice(0,90) || textoLinha.slice(0,90),
+          valores, qtdCargas });
+        return;
+      }
+      if(doBanco){
+        const porNome = casarPorNome(nomeDaLinha(textoLinha));
+        if(porNome.produto && porNome.produto !== produto && porNome.nota >= 0.85)
+          avisos.push("Código " + codigo + " é " + produto +
+            ", mas o nome lido parece " + porNome.produto + ". Confira na conferência.");
+      }
+      if(!Object.keys(valores).length){
+        /* Zeros lidos em todas as colunas = sem pedido, não entra (regra do
+           > 0). Nenhum número lido = continua visível para lançar manual. */
+        if(leuNumeroPedidos) return;
+        naoReconhecidos.push({ codigo: codigo||"", produto,
+          produtoCatalogo: produto, nomeLido: nomeDaLinha(textoLinha).slice(0,90),
+          semQuantidades: true, numerosLidos, qtdCargas,
+          valores: Object.fromEntries(
+            Array.from({length:qtdCargas}, (_,i)=>[i+1, 0])) });
+        return;
+      }
+      /* Faixas horizontais sobrepostas leem a mesma linha duas vezes:
+         duplicata idêntica não soma de novo. */
+      const chave = produto + "|" + Object.entries(valores).sort()
+        .map(([n,q]) => n + "=" + q).join(";");
+      if(vistos.has(chave)){
+        avisos.push("Linha repetida ignorada: " + produto + ".");
+        return;
+      }
+      vistos.add(chave);
+      Object.entries(valores).forEach(([numero, qtd]) => {
+        const n = Number(numero);
+        if(!porNumero[n]) porNumero[n] = { numero:n, itens:{} };
+        porNumero[n].itens[produto] = (porNumero[n].itens[produto]||0) + qtd;
+      });
+    });
+  });
+  const cargas = Object.values(porNumero).sort((a,b) => a.numero - b.numero);
+  return { qtdCargas, origem: origem||"foto do planejamento",
+    naoReconhecidos, avisos, versaoLeitura: MARCADOR_IMPORTACAO,
+    cargas, porCoordenadas:true };
+}
+/* Prefere a leitura por coordenadas quando ela resolve mais itens com
+   quantidade; senão fica o parser de texto (fallback). */
+function escolherMelhorLeitura(porCoordenadas, porTexto){
+  const contar = r => (r && r.cargas || []).reduce(
+    (s,c) => s + Object.keys(c.itens).length, 0);
+  if(porCoordenadas && contar(porCoordenadas) > 0 &&
+     contar(porCoordenadas) >= contar(porTexto))
+    return porCoordenadas;
+  return porTexto || porCoordenadas;
 }
 function resumoLeitura(revisao, rotulo){
   const itens = (revisao.cargas||[]).reduce((n,c)=>n+Object.keys(c.itens).length,0);
@@ -854,8 +1247,9 @@ function parsePlanejamentoRows(linhas, origem){
       continue;
     }
     if(codigo || nome){ ultimoCodigo = codigo; ultimoNome = nome; }
-    const produto = (codigo && CODIGO_PARA_CATALOGO[codigo]) || casarProduto(codigo + " " + nome);
-    if(produto && codigo && CODIGO_PARA_CATALOGO[codigo] && nome){
+    const doBanco = codigo && consultarProdutoPorCodigo(codigo);
+    const produto = (doBanco && doBanco.nome) || casarProduto(codigo + " " + nome);
+    if(produto && doBanco && nome){
       const porNome = casarPorNome(nome);
       if(porNome.produto && porNome.produto !== produto && porNome.nota >= 0.85)
         avisos.push("Código " + codigo + " é " + produto +
@@ -980,7 +1374,10 @@ const BIBLIOTECAS_CDN = {
   xlsx: { global:"XLSX", url:"https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" },
   exceljs: { global:"ExcelJS", url:"https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" },
   pdfjs: { global:"pdfjsLib", url:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" },
-  tesseract: { global:"Tesseract", url:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" }
+  tesseract: { global:"Tesseract", url:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" },
+  sqljs: { global:"initSqlJs",
+    url:"https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js",
+    integrity:"sha384-DJiKBv+LC78e5InEB+MvFIAH079ynMK/ERTtFUCpDzXhH1Bht7aVfpg3yOVsuYl9" }
 };
 const promessasBiblioteca = {};
 function garantirBiblioteca(nome){
@@ -990,6 +1387,7 @@ function garantirBiblioteca(nome){
   promessasBiblioteca[nome] = new Promise(resolve => {
     const script = document.createElement("script");
     script.src = lib.url;
+    if(lib.integrity){ script.integrity = lib.integrity; script.crossOrigin = "anonymous"; }
     script.onload = () => resolve(typeof window[lib.global] !== "undefined");
     script.onerror = () => resolve(false);
     document.head.appendChild(script);
@@ -1037,6 +1435,8 @@ async function lerArquivoPdf(arquivo){
     const buffer = await arquivo.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({data:buffer}).promise;
     let texto = "";
+    const palavras = [];
+    let deslocamentoY = 0;
     for(let p=1;p<=pdf.numPages;p++){
       const pagina = await pdf.getPage(p);
       const conteudo = await pagina.getTextContent();
@@ -1046,14 +1446,29 @@ async function lerArquivoPdf(arquivo){
         const chave = Object.keys(linhasMap).find(k => Math.abs(Number(k)-y) <= 2) || String(y);
         if(!linhasMap[chave]) linhasMap[chave] = [];
         linhasMap[chave].push({x:item.transform[4], str:item.str});
+        /* Coordenadas do PDF: mesma leitura por colunas da foto.
+           Y do PDF cresce para cima; inverte e empilha as páginas. */
+        const altura = Math.abs(item.height || item.transform[3] || 10);
+        String(item.str||"").split(/\s+/).filter(Boolean).forEach((parte, idx, partes) => {
+          const larguraParte = (item.width || 0) / Math.max(1, partes.length);
+          palavras.push({ text: parte, bbox: {
+            x0: item.transform[4] + idx * larguraParte,
+            x1: item.transform[4] + (idx + 1) * larguraParte,
+            y0: deslocamentoY - y, y1: deslocamentoY - y + altura } });
+        });
       });
       Object.keys(linhasMap).sort((a,b)=>Number(b)-Number(a)).forEach(k => {
         texto += linhasMap[k].sort((a,b)=>a.x-b.x).map(i=>i.str).join(" ") + "\n";
       });
+      deslocamentoY += 100000;
     }
     if(texto.replace(/\s/g,"").length < 40)
       throw new Error("sem-texto");
-    const revisao = parsePlanejamentoText(texto, "PDF (" + arquivo.name + ")");
+    await aguardarBancoSqlProdutos();
+    const revisao = escolherMelhorLeitura(
+      palavras.length
+        ? parsePlanejamentoPalavras(palavras, "PDF (" + arquivo.name + ")") : null,
+      parsePlanejamentoText(texto, "PDF (" + arquivo.name + ")"));
     if(!revisao.cargas.length && !(revisao.naoReconhecidos||[]).length)
       throw new Error("sem-pedidos");
     return revisao;
@@ -1067,6 +1482,7 @@ async function lerArquivoPdf(arquivo){
 }
 async function lerArquivoPlanejamento(arquivo){
   const status = $("ocr-status");
+  await aguardarBancoSqlProdutos();
   const nome = (arquivo.name||"").toLowerCase();
   try{
     if(arquivo.type && arquivo.type.startsWith("image/")){ await lerFoto(arquivo); return; }
@@ -1676,20 +2092,30 @@ function mostrarRevisao(revisao){
     caixa.innerHTML = '<p class="aviso-bloqueio">Não consegui ler quantidades de “Pedidos Carga” nesse arquivo. Tente foto mais reta e nítida, PDF/planilha do Planejamento Produtivo, cole o texto ou lance o previsto manualmente acima.</p>';
     return;
   }
-  const opcoesProduto = '<option value="">Ignorar este item</option>' +
-    PRODUTOS_ORDENADOS.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
+  const opcoesProduto = selecionado =>
+    '<option value="">Ignorar este item</option>' +
+    PRODUTOS_ORDENADOS.map(p => '<option value="' + esc(p) + '"' +
+      (p === selecionado ? " selected" : "") + '>' + esc(p) + "</option>").join("");
   const blocoNaoRec = naoRec.length
-    ? '<div class="revisao-carga"><h3>Itens não reconhecidos no catálogo</h3>' +
-      '<p class="meta">Escolha o produto correspondente ou deixe em “Ignorar este item”.</p>' +
+    ? '<div class="revisao-carga"><h3>Itens para conferir</h3>' +
+      '<p class="meta">Produto já vem selecionado quando o código foi reconhecido no banco de produtos. Confira/digite as quantidades ou deixe em “Ignorar este item”.</p>' +
       naoRec.map((item,i) =>
         '<div class="revisao-linha"><span>' + esc((item.codigo?item.codigo+" ":"") + item.produto) +
-        (Object.entries(item.valores).length
-          ? Object.entries(item.valores).map(([n,q]) =>
+        (item.semQuantidades
+          ? " — sem quantidades lidas" +
+            ((item.numerosLidos||[]).length
+              ? " (números lidos na linha: " + item.numerosLidos.join(", ") + ")"
+              : "") +
+            ": digite a quantidade pedida em cada carga"
+          : "") +
+        (Object.entries(item.valores||{}).length
+          ? Object.entries(item.valores).sort((a,b)=>a[0]-b[0]).map(([n,q]) =>
               ' Carga ' + n + ': <input type="number" min="0" step="1" inputmode="numeric" value="' + q +
               '" data-nao-reconhecido-qtd="' + i + "|" + n +
-              '" aria-label="Quantidade do item não reconhecido na Carga ' + n + '"> cx').join("")
+              '" aria-label="Quantidade de ' + esc(item.produto) + ' na Carga ' + n + '"> cx').join("")
           : " — sem quantidades lidas (confira a foto/arquivo e lance manualmente se for item real)") + "</span>" +
-        '<select data-nao-reconhecido="' + i + '" aria-label="Produto correspondente">' + opcoesProduto + "</select></div>"
+        '<select data-nao-reconhecido="' + i + '" aria-label="Produto correspondente">' +
+        opcoesProduto(item.produtoCatalogo || "") + "</select></div>"
       ).join("") + "</div>"
     : "";
   const avisos = (revisao && revisao.avisos) || [];
@@ -1823,7 +2249,7 @@ async function prepararCanvasFoto(arquivo){
 function faixasDoCanvas(canvas){
   const proporcao = canvas.height / canvas.width;
   const qtdFaixas = proporcao > 0.85 ? 3 : (proporcao > 0.55 ? 2 : 1);
-  if(qtdFaixas === 1) return [canvas];
+  if(qtdFaixas === 1) return [{ canvas, y:0 }];
   const alturaFaixa = Math.ceil(canvas.height / qtdFaixas);
   const sobreposicao = Math.round(alturaFaixa * 0.07);
   const faixas = [];
@@ -1835,7 +2261,9 @@ function faixasDoCanvas(canvas){
     faixa.width = canvas.width; faixa.height = altura;
     faixa.getContext("2d").drawImage(canvas, 0, y, canvas.width, altura,
       0, 0, canvas.width, altura);
-    faixas.push(faixa);
+    /* y = origem da faixa na foto inteira: as palavras do OCR voltam para
+       a coordenada global e as colunas alinham entre faixas. */
+    faixas.push({ canvas: faixa, y });
   }
   return faixas;
 }
@@ -1850,6 +2278,7 @@ async function lerFoto(arquivo){
   let worker = null;
   try{
     let texto = "";
+    let palavras = [];
     try{
       const canvas = await prepararCanvasFoto(arquivo);
       const faixas = faixasDoCanvas(canvas);
@@ -1868,15 +2297,29 @@ async function lerFoto(arquivo){
       for(let i=0;i<faixas.length;i++){
         status.textContent = "Lendo a foto" +
           (faixas.length > 1 ? " (parte " + (i+1) + " de " + faixas.length + ")" : "") + "...";
-        const resultado = await worker.recognize(faixas[i]);
-        textos.push((resultado && resultado.data && resultado.data.text) || "");
+        const resultado = await worker.recognize(faixas[i].canvas);
+        const dados = (resultado && resultado.data) || {};
+        textos.push(dados.text || "");
+        /* Palavras com bbox: quantidade vai para a coluna pela posição X,
+           mesmo com zero dropado ou número garbled no texto puro. */
+        (dados.words || []).forEach(w => {
+          if(w && w.bbox) palavras.push({ text: w.text, bbox: {
+            x0: w.bbox.x0, x1: w.bbox.x1,
+            y0: w.bbox.y0 + faixas[i].y, y1: w.bbox.y1 + faixas[i].y } });
+        });
       }
       texto = textos.join("\n");
     }catch(errPreparo){
       const resultado = await Tesseract.recognize(arquivo, "por");
-      texto = (resultado && resultado.data && resultado.data.text) || "";
+      const dados = (resultado && resultado.data) || {};
+      texto = dados.text || "";
+      palavras = (dados.words || []).filter(w => w && w.bbox);
     }
-    const revisao = parsePlanejamentoText(texto, "foto do planejamento");
+    await aguardarBancoSqlProdutos();
+    const revisao = escolherMelhorLeitura(
+      palavras.length
+        ? parsePlanejamentoPalavras(palavras, "foto do planejamento") : null,
+      parsePlanejamentoText(texto, "foto do planejamento"));
     status.textContent = resumoLeitura(revisao, "Foto lida:");
     mostrarRevisao(revisao);
   }catch(err){
@@ -2084,6 +2527,9 @@ function iniciarApp(){
   if(estado.responsavel) $("input-nome").value = estado.responsavel;
   ligarEventos();
   render();
+  atualizarStatusBancoSql();
+  /* Sobe o SQLite em segundo plano; a importação não espera por ele. */
+  inicializarBancoSqlProdutos();
 }
 if(document.readyState === "loading" && !document.getElementById("btn-entrar"))
   document.addEventListener("DOMContentLoaded", iniciarApp);
@@ -2102,8 +2548,10 @@ window.addEventListener("storage", e => {
 window.__controleCargas = {
   PRODUTOS, PRODUTOS_ORDENADOS, PESOS_VARIAVEIS, PESOS_VARIAVEIS_ORDENADOS,
   GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
-  parsePlanejamentoText, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
-  resumoLeitura, MARCADOR_IMPORTACAO,
+  parsePlanejamentoText, parsePlanejamentoPalavras, escolherMelhorLeitura, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
+  resumoLeitura, MARCADOR_IMPORTACAO, MARCADOR_BANCO_SQL, PRODUTOS_SQL_SEED,
+  consultarProdutoPorCodigo, inicializarBancoSqlProdutos, aguardarBancoSqlProdutos,
+  get estadoBancoSql(){ return estadoBancoSql; },
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,
   adicionarPeso, removerPeso, dadosExcel, resumoTexto, finalizarCarga, pendencias,
