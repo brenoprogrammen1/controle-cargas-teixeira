@@ -811,6 +811,7 @@ function parsePlanejamentoText(texto, origem){
   const cargas = Array.from({length:qtdCargas}, (_,i)=>({ numero:i+1, itens:{} }));
   const naoReconhecidos = [];
   const avisos = [];
+  let linhasCortadas = 0;
   const linhasVistas = new Set();
   linhas.forEach(linha => {
     const norm = normalizar(linha);
@@ -883,6 +884,7 @@ function parsePlanejamentoText(texto, origem){
     }
     linhasVistas.add(chaveLinha);
     if(finais.length > qtdCargas && finais.length < esperado - 1){
+      linhasCortadas++;
       avisos.push("Linha cortada de " + produto + ": confira as últimas cargas na conferência.");
     }
     pedidos.forEach((qtd, idx) => {
@@ -890,9 +892,76 @@ function parsePlanejamentoText(texto, origem){
         cargas[idx].itens[produto] = (cargas[idx].itens[produto]||0) + qtd;
     });
   });
-  return { qtdCargas, origem: origem||"texto/foto", naoReconhecidos, avisos,
+  /* Anti-absurdo também no caminho de texto: no recorte da 1ª tabela o
+     "28145" entrou por aqui (parser de texto) sem selo nenhum. */
+  return marcarAbsurdosRevisao({ qtdCargas, origem: origem||"texto/foto",
+    naoReconhecidos, avisos, suspeitos:[], linhasSemNumero: linhasCortadas,
     versaoLeitura: MARCADOR_IMPORTACAO,
-    cargas: cargas.filter(c => Object.keys(c.itens).length) };
+    cargas: cargas.filter(c => Object.keys(c.itens).length) });
+}
+/* ---------- Anti-absurdo em TODOS os caminhos de leitura ----------
+   Valor > 20000 numa célula, ou >= 10000 muito acima dos demais valores
+   da mesma linha (provável fusão de dígitos de colunas vizinhas), nunca
+   entra como certo: sempre ⚠️ com aviso, venha de palavras/coordenadas,
+   texto puro, mescla de leituras ou votação. Planilha Excel/CSV não
+   passa por aqui: célula estruturada é dado, não leitura. */
+function motivosAbsurdoValor(valor, outrosValores){
+  const motivos = [];
+  if(!(valor > 0)) return motivos;
+  if(valor > 20000)
+    motivos.push("valor absurdo para uma célula (" + valor +
+      " cx), provável fusão de dígitos — confira na foto");
+  else if(valor >= 10000){
+    const outros = (outrosValores || []).filter(v => v > 0);
+    if(!outros.length || valor > Math.max(...outros) * 8)
+      motivos.push("valor muito acima dos demais da linha (" + valor +
+        " cx), provável fusão de dígitos — confira na foto");
+  }
+  return motivos;
+}
+function marcarAbsurdosRevisao(revisao){
+  if(!revisao) return revisao;
+  revisao.suspeitos = revisao.suspeitos || [];
+  revisao.avisos = revisao.avisos || [];
+  const porProduto = {};
+  (revisao.cargas || []).forEach(cg =>
+    Object.entries(cg.itens || {}).forEach(([produto, qtd]) => {
+      (porProduto[produto] = porProduto[produto] || [])
+        .push({ numero: cg.numero, valor: Number(qtd) || 0 });
+    }));
+  Object.entries(porProduto).forEach(([produto, celulas]) => {
+    celulas.forEach(celula => {
+      const motivos = motivosAbsurdoValor(celula.valor,
+        celulas.filter(c => c !== celula).map(c => c.valor));
+      if(!motivos.length) return;
+      const ja = revisao.suspeitos.find(s =>
+        s.numero === celula.numero && s.produto === produto);
+      if(ja){
+        if(!/absurdo|fundid|acima dos demais/.test(ja.motivo))
+          ja.motivo += "; " + motivos.join("; ");
+      } else {
+        revisao.suspeitos.push({ numero: celula.numero, produto,
+          valor: celula.valor, motivo: motivos.join("; ") });
+        const aviso = "Confira " + produto + " na Carga " + celula.numero +
+          " (" + celula.valor + " cx lidas): " + motivos.join("; ") +
+          ". Corrija na conferência se estiver errado.";
+        if(!revisao.avisos.includes(aviso)) revisao.avisos.push(aviso);
+      }
+    });
+  });
+  (revisao.naoReconhecidos || []).forEach(item => {
+    Object.entries(item.valores || {}).forEach(([numero, qtd]) => {
+      const motivos = motivosAbsurdoValor(Number(qtd) || 0,
+        Object.entries(item.valores)
+          .filter(([n]) => n !== numero).map(([, v]) => Number(v) || 0));
+      if(!motivos.length) return;
+      const aviso = "Confira " + (item.produto || "item não reconhecido") +
+        " na Carga " + numero + " (" + qtd + " cx lidas): " +
+        motivos.join("; ") + ". Corrija na conferência se estiver errado.";
+      if(!revisao.avisos.includes(aviso)) revisao.avisos.push(aviso);
+    });
+  });
+  return revisao;
 }
 /* ---------- Leitura por coordenadas (foto OCR / PDF) ----------
    O texto puro perde o alinhamento das colunas quando o OCR dropa um zero
@@ -1311,6 +1380,13 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
           }
         }
         if(escolhido){
+          /* Milhar partido ("99 999") e competidores podem gerar absurdo
+             sem motivo do token: o selo vale para o valor final. */
+          if(Math.abs(escolhido.valor) > 20000 &&
+             !escolhido.motivos.some(m => /absurdo/.test(m)))
+            escolhido.motivos = escolhido.motivos.concat(
+              "valor absurdo para uma célula (" + escolhido.valor +
+              " cx), provável fusão de dígitos — confira na foto");
           leuNumeroPedidos = true;
           numerosLidos.push(escolhido.valor);
           if(escolhido.valor > 0){
@@ -1403,14 +1479,186 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
       linhasSemNumero.slice(0, 5).join("; ") +
       (linhasSemNumero.length > 5 ? "…" : "") + ". Confira na foto.");
   const cargas = Object.values(porNumero).sort((a,b) => a.numero - b.numero);
-  return { qtdCargas, origem: origem||"foto do planejamento",
+  return marcarAbsurdosRevisao({ qtdCargas, origem: origem||"foto do planejamento",
     naoReconhecidos, avisos, suspeitos, versaoLeitura: MARCADOR_IMPORTACAO,
-    cargas, porCoordenadas:true,
+    cargas, porCoordenadas:true, linhasSemNumero: linhasSemNumero.length,
     /* Geometria para a segunda passada de OCR só nos números (lerFoto). */
     geometria: { qtdCargas, tabelas: tabelas.map(t => ({
       cy:t.cy, yFim:t.yFim, estoqueCx:t.estoqueCx, faltaCx:t.faltaCx,
       espacamento:t.espacamento,
-      centros:t.colunasPedidos.map(c => c.cx) })) } };
+      centros:t.colunasPedidos.map(c => c.cx) })) } });
+}
+/* ---------- Votação entre leituras da foto ----------
+   O gargalo da foto real não é mais geometria: é o OCR não ler dígitos
+   (foto 1575px, dígito ~12px; "1451" vira "141", linha some). Uma
+   passada só não tem como saber que cortou. Por isso lerFoto roda
+   pré-processamentos diferentes (curva S na foto inteira; binarização
+   adaptativa e cinza sem curva só na faixa Pedidos, com whitelist de
+   dígitos) e esta função vota por produto+carga:
+   - 2+ leituras concordando = valor confiante, sem selo;
+   - sem concordância = fica o valor mais plausível (truncamento =>
+     o mais longo; absurdo nunca vence alternativa sã), marcado ⚠️
+     com os valores que cada leitura deu;
+   - item que só uma leitura viu entra marcado ⚠️ (pode ser zero nas
+     outras, ou dígito que só ela pegou);
+   - absurdo/fusão provável sempre ⚠️, mesmo com maioria. */
+function escolherValorVotacao(valores){
+  const contagem = {};
+  valores.forEach(v => { contagem[v] = (contagem[v] || 0) + 1; });
+  const ordenados = Object.entries(contagem)
+    .map(([v, n]) => ({ valor:Number(v), n }))
+    .sort((a,b) => b.n - a.n);
+  if(ordenados[0].n >= 2)
+    return { valor: ordenados[0].valor, concordancia: ordenados[0].n };
+  let candidatos = [...new Set(valores)];
+  const saos = candidatos.filter(v => v <= 20000);
+  if(saos.length) candidatos = saos;
+  /* Truncamento: o valor com mais dígitos do qual o outro é
+     subsequência ("141" é "1451" sem o 5; "156" é "1563" sem o 3) é a
+     leitura que pegou o dígito que a outra dropou. */
+  const ehSubsequencia = (curto, longo) => {
+    let i = 0;
+    for(const ch of longo) if(ch === curto[i]) i++;
+    return i === curto.length;
+  };
+  const porDigitos = [...candidatos].sort((a,b) =>
+    String(b).length - String(a).length || b - a);
+  const topo = porDigitos[0];
+  if(porDigitos.length > 1 && porDigitos.slice(1).some(v =>
+       String(v).length < String(topo).length &&
+       ehSubsequencia(String(v), String(topo))))
+    return { valor: topo, concordancia: 1 };
+  const mediana = [...candidatos].sort((a,b) => a - b);
+  return { valor: mediana[Math.floor((mediana.length - 1) / 2)],
+           concordancia: 1 };
+}
+function votarLeiturasFoto(revisoes, origem){
+  const validas = (revisoes || []).filter(r => r &&
+    ((r.cargas || []).length || (r.naoReconhecidos || []).length));
+  if(!validas.length) return (revisoes || [])[0] || null;
+  if(validas.length === 1) return marcarAbsurdosRevisao(validas[0]);
+  const totalPassadas = validas.length;
+  const votos = {};        // "numero|produto" -> {numero, produto, valores[]}
+  const motivosEstruturais = {}; // chave -> [motivos que valem mesmo concordando]
+  validas.forEach(revisao => {
+    (revisao.cargas || []).forEach(cg =>
+      Object.entries(cg.itens || {}).forEach(([produto, qtd]) => {
+        if(!(Number(qtd) > 0)) return;
+        const chave = cg.numero + "|" + produto;
+        if(!votos[chave])
+          votos[chave] = { numero: cg.numero, produto, valores: [] };
+        votos[chave].valores.push(Number(qtd));
+      }));
+    (revisao.suspeitos || []).forEach(s => {
+      /* Fronteira de coluna, número largo e absurdo são estruturais:
+         concordar no valor não prova que a coluna está certa. Confiança
+         baixa/letra colada, ao contrário, a concordância entre
+         pré-processamentos diferentes resolve. */
+      if(!/fronteira|largo|absurdo|fundid|acima dos demais|dois números/
+           .test(s.motivo)) return;
+      const chave = s.numero + "|" + s.produto;
+      (motivosEstruturais[chave] = motivosEstruturais[chave] || [])
+        .push(s.motivo);
+    });
+  });
+  const porNumero = {}, suspeitos = [];
+  let concordantes = 0, divergentes = 0, soUma = 0;
+  Object.values(votos).forEach(voto => {
+    const escolha = escolherValorVotacao(voto.valores);
+    if(!porNumero[voto.numero])
+      porNumero[voto.numero] = { numero: voto.numero, itens: {} };
+    porNumero[voto.numero].itens[voto.produto] = escolha.valor;
+    const motivos = [...new Set(
+      motivosEstruturais[voto.numero + "|" + voto.produto] || [])];
+    if(escolha.concordancia >= 2) concordantes++;
+    else if(voto.valores.length >= 2){
+      divergentes++;
+      motivos.push("leituras divergentes (" +
+        voto.valores.join(" x ") + " cx); valeu " + escolha.valor +
+        " cx — confira na foto");
+    } else {
+      soUma++;
+      motivos.push("só uma das " + totalPassadas +
+        " leituras viu este valor (" + escolha.valor +
+        " cx); nas outras a coluna veio sem número (pode ser zero) — confira na foto");
+    }
+    if(motivos.length)
+      suspeitos.push({ numero: voto.numero, produto: voto.produto,
+        valor: escolha.valor, motivo: motivos.join("; ") });
+  });
+  /* Itens para conferir: união das leituras; quem ganhou quantidade em
+     alguma leitura sai da lista de "sem quantidades". */
+  const produtosComValor = new Set(
+    Object.values(votos).map(v => v.produto));
+  const naoRecPorChave = {};
+  validas.forEach(revisao => {
+    (revisao.naoReconhecidos || []).forEach(item => {
+      if(item.semQuantidades && item.produtoCatalogo &&
+         produtosComValor.has(item.produtoCatalogo)) return;
+      const chave = (item.codigo || "") + "|" +
+        (item.produtoCatalogo || item.produto || "");
+      const atual = naoRecPorChave[chave];
+      const qtdValores = it => Object.values(it.valores || {})
+        .filter(q => Number(q) > 0).length;
+      if(!atual || qtdValores(item) > qtdValores(atual))
+        naoRecPorChave[chave] = item;
+    });
+  });
+  const naoReconhecidos = Object.values(naoRecPorChave);
+  const avisos = [];
+  validas.forEach(revisao => {
+    (revisao.avisos || []).forEach(aviso => {
+      /* Avisos "Confira ..." de cada passada são regenerados abaixo a
+         partir dos suspeitos finais, sem triplicar. */
+      if(/^Confira /.test(aviso) ||
+         /valor\(es\) com leitura incerta/.test(aviso)) return;
+      if(!avisos.includes(aviso)) avisos.push(aviso);
+    });
+  });
+  suspeitos.sort((a,b) =>
+    (/absurdo|fundid/.test(b.motivo) ? 1 : 0) -
+    (/absurdo|fundid/.test(a.motivo) ? 1 : 0));
+  const cargas = Object.values(porNumero).sort((a,b) => a.numero - b.numero);
+  const itens = cargas.reduce((s,c) => s + Object.keys(c.itens).length, 0);
+  const semQuantidades = naoReconhecidos.filter(i => i.semQuantidades).length;
+  const linhasSemNumero = Math.max(
+    ...validas.map(r => r.linhasSemNumero || 0), 0);
+  const resultado = marcarAbsurdosRevisao({
+    qtdCargas: Math.max(...validas.map(r => r.qtdCargas || 0),
+      ...cargas.map(c => c.numero), 0),
+    origem: origem || validas[0].origem || "foto do planejamento",
+    naoReconhecidos, avisos, suspeitos, cargas, porCoordenadas: true,
+    linhasSemNumero, versaoLeitura: MARCADOR_IMPORTACAO,
+    geometria: (validas.find(r => r.geometria) || {}).geometria,
+    votacao: { passadas: totalPassadas, itens, concordantes,
+      divergentes, soUma, semQuantidades, linhasSemNumero }
+  });
+  /* Avisos dos suspeitos finais (absurdos primeiro), sem inundar. */
+  const finais = resultado.suspeitos;
+  finais.slice(0, 12).forEach(s => {
+    resultado.avisos.push("Confira " + s.produto + " na Carga " + s.numero +
+      (s.valor > 0 ? " (" + s.valor + " cx lidas)" : "") + ": " + s.motivo +
+      ". Corrija na conferência se estiver errado.");
+  });
+  if(finais.length > 12)
+    resultado.avisos.push("E mais " + (finais.length - 12) +
+      " valor(es) com leitura incerta marcados com ⚠️ na conferência.");
+  if(concordantes)
+    resultado.avisos.push(concordantes + " valor(es) confirmado(s) por " +
+      "duas ou mais leituras da foto; os demais estão marcados com ⚠️.");
+  /* Status honesto: leitura fraca recomenda o caminho confiável, sem
+     bloquear o uso da conferência manual. */
+  const incertos = finais.length + semQuantidades;
+  if(!itens || incertos >= Math.max(4, itens * 0.3) ||
+     linhasSemNumero >= Math.max(4, itens * 0.4))
+    resultado.avisoQualidade = "Leitura da foto fraca: " + itens +
+      " item(ns) com quantidade, " + finais.length +
+      " valor(es) incerto(s) ⚠️, " + semQuantidades +
+      " item(ns) sem quantidades e " + linhasSemNumero +
+      " linha(s) com coluna sem número. Confira tudo na foto antes de " +
+      "aplicar; se puder, envie a planilha Excel do planejamento ou " +
+      "fotografe cada tabela de perto, reta e sem reflexo.";
+  return resultado;
 }
 /* Prefere a leitura por coordenadas quando ela resolve mais itens com
    quantidade; senão fica o parser de texto (fallback). */
@@ -1419,8 +1667,8 @@ function escolherMelhorLeitura(porCoordenadas, porTexto){
     (s,c) => s + Object.keys(c.itens).length, 0);
   if(porCoordenadas && contar(porCoordenadas) > 0 &&
      contar(porCoordenadas) >= contar(porTexto))
-    return porCoordenadas;
-  return porTexto || porCoordenadas;
+    return marcarAbsurdosRevisao(porCoordenadas);
+  return marcarAbsurdosRevisao(porTexto || porCoordenadas);
 }
 function resumoLeitura(revisao, rotulo){
   const itens = (revisao.cargas||[]).reduce((n,c)=>n+Object.keys(c.itens).length,0);
@@ -1428,7 +1676,12 @@ function resumoLeitura(revisao, rotulo){
   let texto = rotulo + " " + itens + " item(ns) em " + (revisao.cargas||[]).length +
     " carga(s) lido(s). Confira os valores abaixo antes de aplicar.";
   if(naoRec) texto += " " + naoRec + " item(ns) não reconhecido(s) para você conferir/mapear.";
+  if(revisao.votacao)
+    texto += " " + revisao.votacao.passadas + " leituras da foto votaram: " +
+      revisao.votacao.concordantes + " valor(es) confirmado(s), " +
+      (revisao.suspeitos || []).length + " incerto(s) ⚠️.";
   if((revisao.avisos||[]).length) texto += " Há avisos de linhas cortadas/repetidas na conferência.";
+  if(revisao.avisoQualidade) texto += " ⚠️ " + revisao.avisoQualidade;
   return texto;
 }
 
@@ -1606,11 +1859,13 @@ function parsePlanejamentoRows(linhas, origem){
 }
 
 function mesclarRevisoes(lista, origem){
-  const porNumero = {}; const naoReconhecidos = []; const avisos = []; let temColunas = false;
+  const porNumero = {}; const naoReconhecidos = []; const avisos = [];
+  const suspeitos = []; let temColunas = false;
   lista.forEach(r => {
     if(r.temColunasPedidos) temColunas = true;
     (r.naoReconhecidos||[]).forEach(x => naoReconhecidos.push(x));
-    (r.avisos||[]).forEach(x => avisos.push(x));
+    (r.avisos||[]).forEach(x => { if(!avisos.includes(x)) avisos.push(x); });
+    (r.suspeitos||[]).forEach(x => suspeitos.push(x));
     (r.cargas||[]).forEach(cg => {
       if(!porNumero[cg.numero]) porNumero[cg.numero] = { numero:cg.numero, itens:{} };
       Object.entries(cg.itens).forEach(([p,q]) => {
@@ -1619,9 +1874,16 @@ function mesclarRevisoes(lista, origem){
     });
   });
   const cargas = Object.values(porNumero).sort((a,b)=>a.numero-b.numero);
-  return { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
-    origem, naoReconhecidos, avisos, versaoLeitura: MARCADOR_IMPORTACAO,
+  const resultado = { qtdCargas: cargas.length ? Math.max(...cargas.map(c=>c.numero)) : 0,
+    origem, naoReconhecidos, avisos, suspeitos,
+    versaoLeitura: MARCADOR_IMPORTACAO,
     cargas, temColunasPedidos: temColunas };
+  /* Mescla de leituras (foto/texto/PDF) também passa pelo anti-absurdo:
+     somar duas leituras pode fabricar um 28145 que nenhuma tinha.
+     Planilha Excel/CSV é dado estruturado e não ganha selo. */
+  if(!/planilha|excel|csv/i.test(String(origem || "")))
+    marcarAbsurdosRevisao(resultado);
+  return resultado;
 }
 /* Células mescladas: o SheetJS só entrega o valor no canto superior esquerdo;
    espalha para toda a área mesclada para cabeçalho/produto não sumirem. */
@@ -2456,6 +2718,9 @@ function mostrarRevisao(revisao){
       avisos.map(a => '<p class="meta">⚠️ ' + esc(a) + "</p>").join("") + "</div>"
     : "";
   caixa.innerHTML = "<h3>Confira antes de aplicar</h3>" +
+    (revisao.avisoQualidade
+      ? '<p class="aviso-bloqueio">⚠️ ' + esc(revisao.avisoQualidade) + "</p>"
+      : "") +
     '<p class="meta">Origem: ' + esc(revisao.origem||"foto/texto") +
     '. Só foram lidas as colunas PEDIDOS CARGA. Corrija qualquer valor (0 remove o item). Cada carga vira um carregamento separado, sem reaproveitar saldo.</p>' +
     revisao.cargas.map((cg,ci) =>
@@ -2581,11 +2846,71 @@ async function prepararCanvasFoto(arquivo){
   for(let i=0;i<dados.length;i+=4){
     let cinza = 0.299*dados[i] + 0.587*dados[i+1] + 0.114*dados[i+2];
     cinza = Math.max(0, Math.min(255, (cinza - minimo) * 255 / faixa));
-    /* Curva S suave: escurece o traço do dígito e clareia o fundo colorido
-       das células, sem binarizar (o cabeçalho colorido precisa continuar
-       legível para as âncoras PEDIDOS/ESTOQUE/FALTA). */
-    cinza = Math.max(0, Math.min(255, 128 + (cinza - 128) * 1.22));
     dados[i] = dados[i+1] = dados[i+2] = cinza;
+  }
+  ctx.putImageData(imagem, 0, 0);
+  /* Base em tons de cinza SEM curva: as variantes de pré-processamento
+     da votação derivam daqui (curva S, binarização adaptativa). */
+  return canvas;
+}
+/* Deriva uma variante da base sem destruir a base. "curva" = curva S
+   suave da leitura atual (escurece o traço, clareia célula colorida,
+   sem binarizar — o cabeçalho precisa continuar legível para as
+   âncoras). "cinza" devolve a própria base (quem recorta copia). */
+function derivarCanvasVariante(base, variante){
+  if(variante === "cinza") return base;
+  const canvas = document.createElement("canvas");
+  canvas.width = base.width; canvas.height = base.height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(base, 0, 0);
+  if(variante !== "curva") return canvas;
+  const imagem = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const dados = imagem.data;
+  for(let i=0;i<dados.length;i+=4){
+    const cinza = Math.max(0, Math.min(255, 128 + (dados[i] - 128) * 1.22));
+    dados[i] = dados[i+1] = dados[i+2] = cinza;
+  }
+  ctx.putImageData(imagem, 0, 0);
+  return canvas;
+}
+/* Binarização adaptativa (média local via imagem integral): célula
+   colorida vira fundo branco e o dígito preto continua preto mesmo com
+   sombra/reflexo desigual — onde o limiar global (Otsu) apaga dígito
+   em célula escura ou funde fundo em célula clara. Offset alto para
+   não engrossar grade/traço até fundir dígitos vizinhos. */
+function binarizarAdaptativo(canvas){
+  const largura = canvas.width, altura = canvas.height;
+  if(!largura || !altura) return canvas;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const imagem = ctx.getImageData(0, 0, largura, altura);
+  const dados = imagem.data;
+  const integral = new Uint32Array((largura + 1) * (altura + 1));
+  for(let y=0;y<altura;y++){
+    let somaLinha = 0;
+    const baseDados = y * largura * 4;
+    const baseInt = (y + 1) * (largura + 1);
+    const baseIntAcima = y * (largura + 1);
+    for(let x=0;x<largura;x++){
+      somaLinha += dados[baseDados + x * 4];
+      integral[baseInt + x + 1] = integral[baseIntAcima + x + 1] + somaLinha;
+    }
+  }
+  const raio = Math.max(14, Math.min(40, Math.round(largura / 55)));
+  const offset = 22;
+  for(let y=0;y<altura;y++){
+    const y0 = Math.max(0, y - raio), y1 = Math.min(altura - 1, y + raio);
+    const baseDados = y * largura * 4;
+    for(let x=0;x<largura;x++){
+      const x0 = Math.max(0, x - raio), x1 = Math.min(largura - 1, x + raio);
+      const soma = integral[(y1+1)*(largura+1) + x1+1] -
+        integral[y0*(largura+1) + x1+1] -
+        integral[(y1+1)*(largura+1) + x0] +
+        integral[y0*(largura+1) + x0];
+      const media = soma / ((x1 - x0 + 1) * (y1 - y0 + 1));
+      const i = baseDados + x * 4;
+      const valor = dados[i] < media - offset ? 0 : 255;
+      dados[i] = dados[i+1] = dados[i+2] = valor;
+    }
   }
   ctx.putImageData(imagem, 0, 0);
   return canvas;
@@ -2618,7 +2943,8 @@ function faixasDoCanvas(canvas){
    ("1563" -> "156", "1451" -> "a15"). Recorte ampliado + só dígitos lê a
    quantidade sem confundir com letra. Devolve palavras já na coordenada
    global da foto; qualquer falha devolve [] e vale a primeira passada. */
-async function segundaPassadaNumeros(canvas, worker, geometria, status){
+async function segundaPassadaNumeros(canvas, worker, geometria, status, opcoes){
+  const o = opcoes || {};
   const tabelas = (geometria && geometria.tabelas) || [];
   const centros = tabelas.flatMap(t => t.centros || []);
   const espacamento = Math.max(...tabelas.map(t => t.espacamento || 0), 40);
@@ -2629,25 +2955,30 @@ async function segundaPassadaNumeros(canvas, worker, geometria, status){
   const x1 = Math.min(canvas.width,
     Math.ceil(Math.max(...centros) + espacamento * 0.55));
   if(x1 - x0 < 80) return [];
-  const escala = Math.min(1.5, 2400 / (x1 - x0));
+  /* Escala menor que a da iteração anterior (1,5): agora são DUAS
+     passadas numéricas votando, e o tempo no celular importa. A base
+     já vem ampliada ~2x, então 1,25 aqui = ~2,5x a foto original. */
+  const escala = Math.min(o.escalaMax || 1.25, 2400 / (x1 - x0));
   const recorte = document.createElement("canvas");
   recorte.width = Math.round((x1 - x0) * escala);
   recorte.height = Math.round(canvas.height * escala);
-  const ctx = recorte.getContext("2d");
+  const ctx = recorte.getContext("2d", { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(canvas, x0, 0, x1 - x0, canvas.height,
     0, 0, recorte.width, recorte.height);
+  if(o.variante === "adaptativa") binarizarAdaptativo(recorte);
   await worker.setParameters({
     tessedit_pageseg_mode: "6",
     preserve_interword_spaces: "1",
+    user_defined_dpi: "300",
     tessedit_char_whitelist: "0123456789-()"
   });
   try{
     const faixas = faixasDoCanvas(recorte);
     const palavras = [];
     for(let i = 0; i < faixas.length; i++){
-      status.textContent = "Conferindo os números das colunas" +
+      status.textContent = (o.rotulo || "Conferindo os números das colunas") +
         (faixas.length > 1
           ? " (parte " + (i + 1) + " de " + faixas.length + ")" : "") + "...";
       const resultado = await worker.recognize(faixas[i].canvas);
@@ -2678,10 +3009,12 @@ async function lerFoto(arquivo){
   try{
     let texto = "";
     let palavras = [];
-    let canvasFoto = null;
+    let canvasBase = null;
+    const inicioLeitura = Date.now();
     try{
-      const canvas = await prepararCanvasFoto(arquivo);
-      canvasFoto = canvas;
+      canvasBase = await prepararCanvasFoto(arquivo);
+      /* Leitura 1 (atual): foto inteira, cinza + curva S. */
+      const canvas = derivarCanvasVariante(canvasBase, "curva");
       const faixas = faixasDoCanvas(canvas);
       worker = await Tesseract.createWorker("por", 1, {
         logger: m => {
@@ -2689,10 +3022,12 @@ async function lerFoto(arquivo){
             status.textContent = "Lendo a foto... " + Math.round(m.progress * 100) + "%";
         }
       });
-      /* PSM 6 = bloco uniforme de texto (tabela); o padrão corta/junta linhas. */
+      /* PSM 6 = bloco uniforme de texto (tabela); o padrão corta/junta
+         linhas. DPI 300 casa com o upscale para ~3200px de largura. */
       await worker.setParameters({
         tessedit_pageseg_mode: "6",
-        preserve_interword_spaces: "1"
+        preserve_interword_spaces: "1",
+        user_defined_dpi: "300"
       });
       const textos = [];
       for(let i=0;i<faixas.length;i++){
@@ -2720,80 +3055,55 @@ async function lerFoto(arquivo){
     await aguardarBancoSqlProdutos();
     let revisaoCoord = palavras.length
       ? parsePlanejamentoPalavras(palavras, "foto do planejamento") : null;
-    /* Segunda passada só nos números, usando a geometria da primeira:
-       substitui as palavras numéricas da região ESTOQUE..FALTA e relê.
-       Só vale se não perder itens; valor que mudar entre as passadas
-       entra marcado para conferir, nunca silencioso. */
-    if(revisaoCoord && revisaoCoord.geometria && canvasFoto && worker){
-      try{
-        const palavrasNum = await segundaPassadaNumeros(
-          canvasFoto, worker, revisaoCoord.geometria, status);
-        if(palavrasNum.length){
-          const geo = revisaoCoord.geometria;
-          const espacamento = Math.max(
-            ...geo.tabelas.map(t => t.espacamento || 0), 40);
-          const centrosGeo = geo.tabelas.flatMap(t => t.centros || []);
-          const xMin = Math.min(...centrosGeo) - espacamento * 0.55;
-          const xMax = Math.max(...centrosGeo) + espacamento * 0.55;
-          const base = palavras.filter(p => {
-            const cx = (p.bbox.x0 + p.bbox.x1) / 2;
-            return !(tokenNumero(p.text) !== null && cx >= xMin && cx <= xMax);
-          });
-          const revisao2 = parsePlanejamentoPalavras(
-            base.concat(palavrasNum), "foto do planejamento");
-          const contar = r => (r.cargas || []).reduce(
-            (s,c) => s + Object.keys(c.itens).length, 0);
-          if(contar(revisao2) >= contar(revisaoCoord) && contar(revisao2) > 0){
-            const mapa1 = {}, mapa2 = {};
-            revisaoCoord.cargas.forEach(c => Object.entries(c.itens)
-              .forEach(([p,q]) => { mapa1[c.numero + "|" + p] = q; }));
-            revisao2.cargas.forEach(c => Object.entries(c.itens)
-              .forEach(([p,q]) => { mapa2[c.numero + "|" + p] = q; }));
-            /* Divergência classificada: truncamento corrigido (156 ->
-               1563, um é prefixo/sufixo do outro) é a 2ª passada fazendo
-               o trabalho dela, sem selo. Valor absurdo/fundido da 2ª
-               passada NÃO substitui a 1ª: reverte e marca. Só divergência
-               de verdade (dígitos diferentes) ganha ⚠️. */
-            const divergentes = [];
-            Object.keys(mapa2)
-              .filter(k => mapa1[k] != null && mapa1[k] !== mapa2[k])
-              .forEach(k => {
-                const [numero, produto] = [k.slice(0, k.indexOf("|")),
-                  k.slice(k.indexOf("|") + 1)];
-                const a = String(mapa1[k]), b = String(mapa2[k]);
-                const truncamento = b.startsWith(a) || b.endsWith(a) ||
-                  a.startsWith(b) || a.endsWith(b);
-                const absurdo = mapa2[k] > 20000 ||
-                  (mapa2[k] >= 10000 && mapa2[k] > mapa1[k] * 8);
-                if(absurdo){
-                  const carga2 = revisao2.cargas
-                    .find(c => c.numero === Number(numero));
-                  if(carga2) carga2.itens[produto] = mapa1[k];
-                  revisao2.suspeitos.push({ numero:Number(numero), produto,
-                    valor:mapa1[k],
-                    motivo:"conferência dos números deu valor absurdo (" +
-                      mapa2[k] + " cx, provável fusão); valeu a primeira " +
-                      "leitura (" + mapa1[k] + " cx) — confira na foto" });
-                } else if(!truncamento) divergentes.push(k);
-              });
-            divergentes.slice(0, 12).forEach(k => {
-              const [numero, produto] = [k.slice(0, k.indexOf("|")),
-                k.slice(k.indexOf("|") + 1)];
-              revisao2.avisos.push("Confira " + produto + " na Carga " +
-                numero + ": a primeira leitura deu " + mapa1[k] +
-                " cx e a conferência dos números deu " + mapa2[k] +
-                " cx. Valeu a segunda; corrija na conferência se estiver errado.");
-              revisao2.suspeitos.push({ numero:Number(numero), produto,
-                valor:mapa2[k],
-                motivo:"leituras divergentes (" + mapa1[k] + " x " + mapa2[k] + ")" });
-            });
-            if(divergentes.length > 12)
-              revisao2.avisos.push("E mais " + (divergentes.length - 12) +
-                " valor(es) divergentes entre as duas leituras, marcados com ⚠️.");
-            revisaoCoord = revisao2;
-          }
+    /* Leituras 2 e 3 só nos números, com pré-processamentos diferentes
+       (binarização adaptativa; cinza sem curva), usando a geometria da
+       leitura 1: substituem as palavras numéricas da faixa Pedidos e
+       relêem. As três leituras VOTAM por produto+carga
+       (votarLeiturasFoto): concordância de 2+ é confiante, divergência
+       e item de uma leitura só entram marcados ⚠️. */
+    if(revisaoCoord && revisaoCoord.geometria && canvasBase && worker){
+      const revisoes = [revisaoCoord];
+      const geo = revisaoCoord.geometria;
+      const espacamento = Math.max(
+        ...geo.tabelas.map(t => t.espacamento || 0), 40);
+      const centrosGeo = geo.tabelas.flatMap(t => t.centros || []);
+      const xMin = Math.min(...centrosGeo) - espacamento * 0.55;
+      const xMax = Math.max(...centrosGeo) + espacamento * 0.55;
+      const base = palavras.filter(p => {
+        const cx = (p.bbox.x0 + p.bbox.x1) / 2;
+        return !(tokenNumero(p.text) !== null && cx >= xMin && cx <= xMax);
+      });
+      const variantes = [
+        { variante:"adaptativa",
+          rotulo:"Conferindo os números (leitura 2 de 3, binarização)" },
+        { variante:"cinza",
+          rotulo:"Conferindo os números (leitura 3 de 3, tons de cinza)" }
+      ];
+      for(const opcoes of variantes){
+        /* Teto de tempo: aparelho lento não pode ficar preso no OCR.
+           Se as leituras já passaram de ~60s, a terceira é pulada e a
+           votação vale com as leituras feitas (avisado na conferência). */
+        if(revisoes.length >= 2 && Date.now() - inicioLeitura > 60000){
+          revisaoCoord.avisos = (revisaoCoord.avisos || []).concat(
+            "A leitura demorou neste aparelho e a terceira conferência " +
+            "dos números foi pulada; a votação valeu com " +
+            revisoes.length + " leituras.");
+          break;
         }
-      }catch(errSegunda){ /* fica a primeira passada */ }
+        try{
+          const palavrasNum = await segundaPassadaNumeros(
+            canvasBase, worker, geo, status, opcoes);
+          if(!palavrasNum.length) continue;
+          const revisaoX = parsePlanejamentoPalavras(
+            base.concat(palavrasNum), "foto do planejamento");
+          const itensX = (revisaoX.cargas || []).reduce(
+            (s,c) => s + Object.keys(c.itens).length, 0);
+          if(itensX > 0) revisoes.push(revisaoX);
+        }catch(errPassada){ /* votação vale com as leituras que deram */ }
+      }
+      if(revisoes.length > 1)
+        revisaoCoord = votarLeiturasFoto(revisoes, "foto do planejamento");
+      canvasBase.width = 0; canvasBase.height = 0;
     }
     const revisao = escolherMelhorLeitura(revisaoCoord,
       parsePlanejamentoText(texto, "foto do planejamento"));
@@ -3025,7 +3335,7 @@ window.addEventListener("storage", e => {
 window.__controleCargas = {
   PRODUTOS, PRODUTOS_ORDENADOS, PESOS_VARIAVEIS, PESOS_VARIAVEIS_ORDENADOS,
   GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
-  parsePlanejamentoText, parsePlanejamentoPalavras, escolherMelhorLeitura, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
+  parsePlanejamentoText, parsePlanejamentoPalavras, escolherMelhorLeitura, votarLeiturasFoto, escolherValorVotacao, marcarAbsurdosRevisao, motivosAbsurdoValor, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
   resumoLeitura, MARCADOR_IMPORTACAO, MARCADOR_BANCO_SQL, PRODUTOS_SQL_SEED,
   consultarProdutoPorCodigo, inicializarBancoSqlProdutos, aguardarBancoSqlProdutos,
   get estadoBancoSql(){ return estadoBancoSql; },
