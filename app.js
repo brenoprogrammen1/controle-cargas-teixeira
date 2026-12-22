@@ -1018,130 +1018,169 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
     ...tabelas.filter(t => t.ancorasPedidos.length));
   if(!tabelas.length) return vazio;
 
-  /* Quantas cargas existem: nº de colunas PEDIDOS (maior tabela), com o
-     número lido só valendo se a sequência for quase contígua (1,2,4 com uma
-     âncora faltando). "7" solto com 4 colunas é leitura errada, não carga. */
+  /* ---------- Geometria global das colunas ----------
+     As tabelas empilhadas têm o MESMO layout X. Na leitura real de
+     2026-12-22 as âncoras PEDIDOS vieram parciais (números lidos só 3,4;
+     no máximo 3 âncoras por tabela) e o ESTOQUE de uma tabela garblou:
+     concluir "3 cargas" fundiu a Carga 4 na 3 e, sem limite esquerdo,
+     a FABRICA vazou para a "Carga 1". Por isso N e os centros saem da
+     geometria conjunta: faixa ESTOQUE..FALTA dividida em colunas iguais,
+     clusters de números de TODAS as tabelas, âncoras de todas as tabelas
+     e números lidos consistentes — nunca de uma tabela só. */
   const avisos = [];
-  let qtdCargas = Math.max(...tabelas.map(t => t.ancorasPedidos.length));
+  const globalCx = tipo => mediana(
+    tabelas.map(t => t[tipo + "Cx"]).filter(v => v != null));
+  const fabricaCxG = globalCx("fabrica");
+  const estoqueCxG = globalCx("estoque");
+  const faltaCxG = globalCx("falta");
+  tabelas.forEach(t => {
+    if(t.fabricaCx == null) t.fabricaCx = fabricaCxG;
+    if(t.estoqueCx == null) t.estoqueCx = estoqueCxG;
+    if(t.faltaCx == null) t.faltaCx = faltaCxG;
+  });
+  /* Clusters de números de todas as tabelas (layout igual): onde as
+     quantidades realmente estão, mesmo com cabeçalho parcial. */
+  const yPrimeiroCabecalho = Math.min(...tabelas.map(t => t.cy));
+  const numericasTodas = palavras.filter(p =>
+    p.cy > yPrimeiroCabecalho + h * 1.7 &&
+    tabelas.some(t => p.cy > t.cy + h * 1.7 && p.cy < t.yFim) &&
+    tokenNumero(p.texto) !== null &&
+    !/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim()));
+  /* Posição de cluster mista centro/borda-direita: número centrado muda a
+     borda com a largura, número alinhado à direita muda o centro; a média
+     dos dois fica estável nos dois casos e não parte a coluna em duas. */
+  const posCluster = p => (p.cx + p.x1) / 2;
+  const clustersNum = [];
+  [...numericasTodas].sort((a,b) => posCluster(a) - posCluster(b)).forEach(p => {
+    const pos = posCluster(p);
+    const ultimo = clustersNum[clustersNum.length - 1];
+    if(ultimo && pos - ultimo.ultimaPos <= h * 1.6){
+      ultimo.xs.push(pos); ultimo.ultimaPos = pos;
+      ultimo.linhas.add(Math.round(p.cy / (h * 1.2)));
+    } else {
+      clustersNum.push({ xs:[pos], ultimaPos:pos,
+        linhas:new Set([Math.round(p.cy / (h * 1.2))]) });
+    }
+  });
+  const clustersFortes = clustersNum
+    .filter(c => c.linhas.size >= 2 || numericasTodas.length < 8)
+    .map(c => ({ cx: mediana(c.xs), peso: c.xs.length }));
+  const entreEstoqueFalta = cx =>
+    (estoqueCxG == null || cx > estoqueCxG + h * 2) &&
+    (faltaCxG == null || cx < faltaCxG - h * 2);
+  let clustersPedidos = clustersFortes.filter(c => entreEstoqueFalta(c.cx));
+  /* Espaçamento típico entre colunas vizinhas: gaps das âncoras PEDIDOS
+     da mesma tabela e dos clusters numéricos fortes. */
+  const gapsColunas = [];
+  tabelas.forEach(t => {
+    for(let i = 0; i + 1 < t.ancorasPedidos.length; i++){
+      const gap = t.ancorasPedidos[i+1].cx - t.ancorasPedidos[i].cx;
+      if(gap > h * 2.2 && gap < h * 14) gapsColunas.push(gap);
+    }
+  });
+  for(let i = 0; i + 1 < clustersPedidos.length; i++){
+    const gap = clustersPedidos[i+1].cx - clustersPedidos[i].cx;
+    if(gap > h * 2.2 && gap < h * 14) gapsColunas.push(gap);
+  }
+  const espacamentoTipico = mediana(gapsColunas);
+  /* Clusters vizinhos perto demais para serem colunas distintas (zeros
+     deslocados de valores largos) fundem num só. */
+  if(espacamentoTipico){
+    const fundidos = [];
+    clustersPedidos.forEach(c => {
+      const ultimo = fundidos[fundidos.length - 1];
+      if(ultimo && c.cx - ultimo.cx < espacamentoTipico * 0.55){
+        ultimo.cx = (ultimo.cx * ultimo.peso + c.cx * c.peso) /
+          (ultimo.peso + c.peso);
+        ultimo.peso += c.peso;
+      } else fundidos.push({ cx:c.cx, peso:c.peso });
+    });
+    clustersPedidos = fundidos;
+  }
+  /* Evidências de quantas cargas existem. "7" solto com 4 colunas é
+     leitura errada; já (3,4) com 3 âncoras é uma coluna não lida. */
+  const evAncoras = Math.max(...tabelas.map(t => t.ancorasPedidos.length));
+  const evClusters = clustersPedidos.length;
+  let evFaixa = 0;
+  if(estoqueCxG != null && faltaCxG != null && espacamentoTipico)
+    evFaixa = Math.round((faltaCxG - estoqueCxG) / espacamentoTipico) - 1;
+  let evNumero = 0;
+  tabelas.forEach(t => {
+    const lidos = t.ancorasPedidos
+      .map(a => a.numeroLido).filter(n => n != null && n >= 1 && n <= 9);
+    const crescente = lidos.every((n,i) => i === 0 || n > lidos[i-1]);
+    if(lidos.length && crescente){
+      const maior = Math.max(...lidos);
+      if(maior <= evAncoras + 2) evNumero = Math.max(evNumero, maior);
+    }
+  });
+  let qtdCargas = Math.max(evAncoras, evClusters, evNumero,
+    (evFaixa >= 1 && evFaixa <= evAncoras + 2) ? evFaixa : 0);
+  qtdCargas = Math.max(1, Math.min(9, qtdCargas));
+  /* Aviso só quando o número lido contradiz a geometria; (3,4) com
+     4 colunas inferidas é consistente e não assusta ninguém. */
   tabelas.forEach(t => {
     const lidos = [...new Set(t.ancorasPedidos
       .map(a => a.numeroLido).filter(n => n != null && n >= 1 && n <= 9))];
-    if(lidos.length){
-      const maior = Math.max(...lidos);
-      if(maior > qtdCargas && lidos.length >= maior - 1)
-        qtdCargas = Math.min(9, Math.max(qtdCargas, maior));
-      if(maior > t.ancorasPedidos.length + 1 ||
-         lidos.some((n,i) => n !== i + 1))
-        avisos.push("Número de carga no cabeçalho ilegível (" +
-          lidos.join(", ") + "): as colunas foram numeradas pela ordem, " +
-          "da esquerda para a direita, entre ESTOQUE e FALTA.");
-    }
+    if(lidos.length && Math.max(...lidos) > qtdCargas)
+      avisos.push("Número de carga no cabeçalho ilegível (" +
+        lidos.join(", ") + "): as colunas foram numeradas pela ordem, " +
+        "da esquerda para a direita, entre ESTOQUE e FALTA.");
   });
-  qtdCargas = Math.max(1, Math.min(9, qtdCargas));
 
-  /* Centros das colunas: os números das linhas de dados formam clusters de
-     X entre ESTOQUE e FALTA — é onde as quantidades realmente estão, mesmo
-     se o cabeçalho estiver deslocado/garbled ou faltando uma âncora.
-     Cluster conta só com apoio de 2+ linhas; sobrando cluster, funde os
-     mais próximos; faltando, completa pelas âncoras/interpolação. */
+  /* Centros: grade igualmente espaçada na faixa ESTOQUE..FALTA, ajustada
+     para o cluster/âncora próximo quando existe. A mesma grade vale para
+     todas as tabelas (mesmo layout); fronteiras nos pontos médios, com
+     ESTOQUE/FALTA como paredes — FABRICA/ESTOQUE/FALTA nunca viram pedido. */
+  const ancorasTodasCx = [];
+  tabelas.forEach(t => t.ancorasPedidos.forEach(a => {
+    if(!ancorasTodasCx.some(cx => Math.abs(cx - a.cx) <= h * 2.2))
+      ancorasTodasCx.push(a.cx);
+  }));
+  let centrosGrade;
+  if(estoqueCxG != null && faltaCxG != null){
+    const passo = (faltaCxG - estoqueCxG) / (qtdCargas + 1);
+    centrosGrade = Array.from({length:qtdCargas},
+      (_,i) => estoqueCxG + passo * (i + 1));
+  } else if(clustersPedidos.length){
+    centrosGrade = clustersPedidos.map(c => c.cx);
+    const passo = espacamentoTipico || h * 5;
+    while(centrosGrade.length < qtdCargas)
+      centrosGrade.push(centrosGrade[centrosGrade.length - 1] + passo);
+    centrosGrade = centrosGrade.slice(0, qtdCargas);
+  } else {
+    centrosGrade = [...ancorasTodasCx].sort((a,b) => a - b)
+      .slice(0, qtdCargas);
+    const passo = espacamentoTipico || h * 5;
+    while(centrosGrade.length < qtdCargas)
+      centrosGrade.push((centrosGrade[centrosGrade.length - 1] || 0) + passo);
+  }
+  const candidatosCentro = clustersPedidos.map(c => c.cx)
+    .concat(ancorasTodasCx);
+  const espacamentoGrade = qtdCargas > 1
+    ? mediana(centrosGrade.slice(1).map((cx,i) => cx - centrosGrade[i]))
+    : (espacamentoTipico || h * 5);
+  centrosGrade = centrosGrade.map(cx => {
+    const perto = candidatosCentro
+      .filter(c => Math.abs(c - cx) <= (espacamentoGrade || h * 5) * 0.4)
+      .sort((a,b) => Math.abs(a - cx) - Math.abs(b - cx))[0];
+    return perto != null ? (cx + perto) / 2 : cx;
+  }).sort((a,b) => a - b);
   tabelas.forEach(t => {
-    const limiteEsq = t.estoqueCx != null ? t.estoqueCx + h * 1.2 : -Infinity;
-    const limiteDir = t.faltaCx != null ? t.faltaCx - h * 1.2 : Infinity;
-    const numericas = palavras.filter(p =>
-      p.cy > t.cy + h * 1.7 && p.cy < t.yFim &&
-      p.cx > limiteEsq && p.cx < limiteDir &&
-      tokenNumero(p.texto) !== null &&
-      !/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim()));
-    const clusters = [];
-    numericas.sort((a,b) => a.cx - b.cx).forEach(p => {
-      const ultimo = clusters[clusters.length - 1];
-      if(ultimo && p.cx - ultimo.ultimoCx <= h * 1.6){
-        ultimo.xs.push(p.cx); ultimo.ultimoCx = p.cx;
-        ultimo.linhas.add(Math.round(p.cy / (h * 1.2)));
-      } else {
-        clusters.push({ xs:[p.cx], ultimoCx:p.cx,
-          linhas:new Set([Math.round(p.cy / (h * 1.2))]) });
-      }
-    });
-    let centros = clusters
-      .filter(c => c.linhas.size >= 2 || numericas.length < 8)
-      .map(c => ({ cx: mediana(c.xs), peso: c.xs.length }));
-    while(centros.length > qtdCargas){
-      let melhorI = 0, menorGap = Infinity;
-      for(let i = 0; i + 1 < centros.length; i++){
-        const gap = centros[i+1].cx - centros[i].cx;
-        if(gap < menorGap){ menorGap = gap; melhorI = i; }
-      }
-      const a = centros[melhorI], b = centros[melhorI + 1];
-      centros.splice(melhorI, 2, {
-        cx: (a.cx * a.peso + b.cx * b.peso) / (a.peso + b.peso),
-        peso: a.peso + b.peso });
-    }
-    if(centros.length < qtdCargas){
-      /* Completa com as âncoras PEDIDOS que não caíram num cluster. */
-      t.ancorasPedidos.forEach(a => {
-        if(centros.length >= qtdCargas) return;
-        if(centros.every(c => Math.abs(c.cx - a.cx) > h * 2.2))
-          centros.push({ cx:a.cx, peso:1 });
-      });
-      centros.sort((a,b) => a.cx - b.cx);
-    }
-    if(centros.length < qtdCargas){
-      /* Interpola/extrapola pelo espaçamento conhecido ou pela faixa
-         ESTOQUE..FALTA (colunas igualmente espaçadas no planejamento). */
-      const gaps = [];
-      for(let i = 0; i + 1 < centros.length; i++)
-        gaps.push(centros[i+1].cx - centros[i].cx);
-      let espacamento = mediana(gaps);
-      if(!espacamento && t.estoqueCx != null && t.faltaCx != null)
-        espacamento = (t.faltaCx - t.estoqueCx) / (qtdCargas + 1);
-      if(!espacamento) espacamento = h * 5;
-      let guard = 0;
-      while(centros.length < qtdCargas && guard++ < 20){
-        let inseriu = false;
-        for(let i = 0; i + 1 < centros.length; i++){
-          if(centros[i+1].cx - centros[i].cx > espacamento * 1.55){
-            centros.splice(i + 1, 0,
-              { cx:(centros[i].cx + centros[i+1].cx) / 2, peso:0 });
-            inseriu = true; break;
-          }
-        }
-        if(inseriu) continue;
-        const ultimo = centros[centros.length - 1];
-        const primeiro = centros[0];
-        if(ultimo && (t.faltaCx == null ||
-            ultimo.cx + espacamento < t.faltaCx - h * 0.5))
-          centros.push({ cx:ultimo.cx + espacamento, peso:0 });
-        else if(primeiro)
-          centros.unshift({ cx:primeiro.cx - espacamento, peso:0 });
-        else if(t.estoqueCx != null && t.faltaCx != null)
-          centros.push({ cx:t.estoqueCx +
-            (t.faltaCx - t.estoqueCx) / (qtdCargas + 1), peso:0 });
-        else break;
-        centros.sort((a,b) => a.cx - b.cx);
-      }
-    }
-    centros = centros.slice(0, qtdCargas).sort((a,b) => a.cx - b.cx);
-    const gapsFinais = [];
-    for(let i = 0; i + 1 < centros.length; i++)
-      gapsFinais.push(centros[i+1].cx - centros[i].cx);
-    t.espacamento = mediana(gapsFinais) || h * 5;
-    /* Fronteiras: ponto médio entre centros vizinhos; nas pontas, ponto
-       médio com ESTOQUE/FALTA — número de FALTA/FÁBRICA/ESTOQUE nunca cai
-       numa coluna de pedidos, e faixa não se estende ao infinito. */
-    t.colunasPedidos = centros.map((c, i) => {
+    t.espacamento = espacamentoGrade || h * 5;
+    t.colunasPedidos = centrosGrade.map((cx, i) => {
       const numero = i + 1; // ordem esquerda->direita, nunca o dígito lido
       let xMin = i === 0
-        ? (t.estoqueCx != null ? (t.estoqueCx + c.cx) / 2
-                               : c.cx - t.espacamento / 2)
-        : (centros[i-1].cx + c.cx) / 2;
-      let xMax = i === centros.length - 1
-        ? (t.faltaCx != null ? (c.cx + t.faltaCx) / 2
-                             : c.cx + t.espacamento / 2)
-        : (c.cx + centros[i+1].cx) / 2;
-      xMin = Math.max(xMin, c.cx - t.espacamento * 0.8);
-      xMax = Math.min(xMax, c.cx + t.espacamento * 0.8);
-      return { numero, cx:c.cx, xMin, xMax };
+        ? (t.estoqueCx != null ? (t.estoqueCx + cx) / 2
+                               : cx - t.espacamento / 2)
+        : (centrosGrade[i-1] + cx) / 2;
+      let xMax = i === centrosGrade.length - 1
+        ? (t.faltaCx != null ? (cx + t.faltaCx) / 2
+                             : cx + t.espacamento / 2)
+        : (cx + centrosGrade[i+1]) / 2;
+      xMin = Math.max(xMin, cx - t.espacamento * 0.8);
+      xMax = Math.min(xMax, cx + t.espacamento * 0.8);
+      return { numero, cx, xMin, xMax };
     });
   });
 
@@ -1179,7 +1218,11 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
       let leuNumeroPedidos = false;
       const colunasSemNumero = [];
       t.colunasPedidos.forEach(col => {
-        const naColuna = ps.filter(p => p.cx >= col.xMin && p.cx < col.xMax);
+        const naColuna = ps.filter(p => p.cx >= col.xMin && p.cx < col.xMax &&
+          /* Parede dura: borda direita na faixa do ESTOQUE (ou esquerda na
+             do FALTA) é número da coluna vizinha/fundido, nunca pedido. */
+          (t.estoqueCx == null || p.x1 > t.estoqueCx + h * 0.5) &&
+          (t.faltaCx == null || p.x0 < t.faltaCx - h * 0.5));
         const numeros = [];
         naColuna.forEach(p => {
           if(/^[—–−-]$/.test(p.texto.trim())){
@@ -1197,12 +1240,21 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
           else if(/[OoIl|]/.test(p.texto.trim()) && p.texto.trim().length > 1)
             motivos.push("número lido com letra no lugar de dígito (“" +
               p.texto.trim() + "”)");
-          if(p.confianca != null && p.confianca < 55)
-            motivos.push("confiança baixa do OCR (" +
+          /* Selo só com motivo real: na foto real, confiança ~50% é o
+             normal dos números certos; marcar tudo (28/32) inutiliza o
+             selo. Limiar 45% pega só a leitura realmente fraca. */
+          if(p.confianca != null && p.confianca < 45)
+            motivos.push("confiança muito baixa do OCR (" +
               Math.round(p.confianca) + "%)");
           if(Math.min(p.cx - col.xMin, col.xMax - p.cx) <
-             t.espacamento * 0.16)
+             t.espacamento * 0.10)
             motivos.push("número colado na fronteira da coluna, pode ser da carga vizinha");
+          if(p.x1 - p.x0 > t.espacamento * 0.85)
+            motivos.push("número largo demais para a coluna (“" +
+              p.texto.trim() + "”), pode ser dois números fundidos");
+          if(Math.abs(n) > 20000)
+            motivos.push("valor absurdo para uma célula (" + n +
+              " cx), provável fusão de dígitos — confira na foto");
           numeros.push({ valor:n, texto:p.texto.trim(), cx:p.cx,
             confianca:p.confianca, motivos });
         });
@@ -1290,6 +1342,19 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
         return;
       }
       vistos.add(chave);
+      /* Absurdo relativo: valor muito acima dos demais da própria linha
+         (ex.: fusão "5"+"3750"=53750) nunca entra como certo. */
+      const valsLinha = Object.values(valores).filter(v => v > 0)
+        .sort((a,b) => b - a);
+      if(valsLinha.length && valsLinha[0] >= 10000 && valsLinha[0] <= 20000 &&
+         (valsLinha.length === 1 || valsLinha[0] > valsLinha[1] * 8)){
+        const numeroAbsurdo = Object.keys(valores)
+          .find(n => valores[n] === valsLinha[0]);
+        const motivo = "valor muito acima dos demais da linha (" +
+          valsLinha[0] + " cx), provável fusão de dígitos — confira na foto";
+        motivosPorCarga[numeroAbsurdo] =
+          (motivosPorCarga[numeroAbsurdo] || []).concat(motivo);
+      }
       Object.entries(motivosPorCarga).forEach(([numero, motivos]) => {
         suspeitos.push({ numero:Number(numero), produto,
           valor: valores[numero] || 0, motivo: motivos.join("; ") });
@@ -1304,6 +1369,10 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
       });
     });
   });
+  /* Absurdos/fundidos primeiro: são os que não podem passar batido. */
+  suspeitos.sort((a,b) =>
+    (/absurdo|fundid/.test(b.motivo) ? 1 : 0) -
+    (/absurdo|fundid/.test(a.motivo) ? 1 : 0));
   suspeitos.slice(0, 12).forEach(s => {
     avisos.push("Confira " + s.produto + " na Carga " + s.numero +
       (s.valor > 0 ? " (" + s.valor + " cx lidas)" : "") + ": " + s.motivo +
@@ -2535,13 +2604,14 @@ function faixasDoCanvas(canvas){
    global da foto; qualquer falha devolve [] e vale a primeira passada. */
 async function segundaPassadaNumeros(canvas, worker, geometria, status){
   const tabelas = (geometria && geometria.tabelas) || [];
-  const estoques = tabelas.map(t => t.estoqueCx).filter(v => v != null);
-  const faltas = tabelas.map(t => t.faltaCx).filter(v => v != null);
+  const centros = tabelas.flatMap(t => t.centros || []);
   const espacamento = Math.max(...tabelas.map(t => t.espacamento || 0), 40);
-  if(!estoques.length || !faltas.length) return [];
-  const x0 = Math.max(0, Math.floor(Math.min(...estoques) - espacamento * 0.7));
+  if(!centros.length) return [];
+  /* Só a faixa PEDIDOS: incluir FABRICA/ESTOQUE/FALTA no recorte fazia o
+     OCR de dígitos fundir números vizinhos (ex.: "53750"). */
+  const x0 = Math.max(0, Math.floor(Math.min(...centros) - espacamento * 0.55));
   const x1 = Math.min(canvas.width,
-    Math.ceil(Math.max(...faltas) + espacamento * 0.7));
+    Math.ceil(Math.max(...centros) + espacamento * 0.55));
   if(x1 - x0 < 80) return [];
   const escala = Math.min(1.5, 2400 / (x1 - x0));
   const recorte = document.createElement("canvas");
@@ -2568,6 +2638,7 @@ async function segundaPassadaNumeros(canvas, worker, geometria, status){
       const dados = (resultado && resultado.data) || {};
       (dados.words || []).forEach(w => {
         if(!w || !w.bbox || tokenNumero(w.text) === null) return;
+        if((w.bbox.x1 - w.bbox.x0) / escala > espacamento * 0.95) return;
         palavras.push({ text: w.text, confidence: w.confidence, bbox: {
           x0: w.bbox.x0 / escala + x0, x1: w.bbox.x1 / escala + x0,
           y0: (w.bbox.y0 + faixas[i].y) / escala,
@@ -2645,10 +2716,9 @@ async function lerFoto(arquivo){
           const geo = revisaoCoord.geometria;
           const espacamento = Math.max(
             ...geo.tabelas.map(t => t.espacamento || 0), 40);
-          const xMin = Math.min(...geo.tabelas
-            .map(t => t.estoqueCx).filter(v => v != null)) - espacamento * 0.7;
-          const xMax = Math.max(...geo.tabelas
-            .map(t => t.faltaCx).filter(v => v != null)) + espacamento * 0.7;
+          const centrosGeo = geo.tabelas.flatMap(t => t.centros || []);
+          const xMin = Math.min(...centrosGeo) - espacamento * 0.55;
+          const xMax = Math.max(...centrosGeo) + espacamento * 0.55;
           const base = palavras.filter(p => {
             const cx = (p.bbox.x0 + p.bbox.x1) / 2;
             return !(tokenNumero(p.text) !== null && cx >= xMin && cx <= xMax);
@@ -2663,9 +2733,34 @@ async function lerFoto(arquivo){
               .forEach(([p,q]) => { mapa1[c.numero + "|" + p] = q; }));
             revisao2.cargas.forEach(c => Object.entries(c.itens)
               .forEach(([p,q]) => { mapa2[c.numero + "|" + p] = q; }));
-            const mudancas = Object.keys(mapa2)
-              .filter(k => mapa1[k] != null && mapa1[k] !== mapa2[k]);
-            mudancas.slice(0, 12).forEach(k => {
+            /* Divergência classificada: truncamento corrigido (156 ->
+               1563, um é prefixo/sufixo do outro) é a 2ª passada fazendo
+               o trabalho dela, sem selo. Valor absurdo/fundido da 2ª
+               passada NÃO substitui a 1ª: reverte e marca. Só divergência
+               de verdade (dígitos diferentes) ganha ⚠️. */
+            const divergentes = [];
+            Object.keys(mapa2)
+              .filter(k => mapa1[k] != null && mapa1[k] !== mapa2[k])
+              .forEach(k => {
+                const [numero, produto] = [k.slice(0, k.indexOf("|")),
+                  k.slice(k.indexOf("|") + 1)];
+                const a = String(mapa1[k]), b = String(mapa2[k]);
+                const truncamento = b.startsWith(a) || b.endsWith(a) ||
+                  a.startsWith(b) || a.endsWith(b);
+                const absurdo = mapa2[k] > 20000 ||
+                  (mapa2[k] >= 10000 && mapa2[k] > mapa1[k] * 8);
+                if(absurdo){
+                  const carga2 = revisao2.cargas
+                    .find(c => c.numero === Number(numero));
+                  if(carga2) carga2.itens[produto] = mapa1[k];
+                  revisao2.suspeitos.push({ numero:Number(numero), produto,
+                    valor:mapa1[k],
+                    motivo:"conferência dos números deu valor absurdo (" +
+                      mapa2[k] + " cx, provável fusão); valeu a primeira " +
+                      "leitura (" + mapa1[k] + " cx) — confira na foto" });
+                } else if(!truncamento) divergentes.push(k);
+              });
+            divergentes.slice(0, 12).forEach(k => {
               const [numero, produto] = [k.slice(0, k.indexOf("|")),
                 k.slice(k.indexOf("|") + 1)];
               revisao2.avisos.push("Confira " + produto + " na Carga " +
@@ -2676,8 +2771,8 @@ async function lerFoto(arquivo){
                 valor:mapa2[k],
                 motivo:"leituras divergentes (" + mapa1[k] + " x " + mapa2[k] + ")" });
             });
-            if(mudancas.length > 12)
-              revisao2.avisos.push("E mais " + (mudancas.length - 12) +
+            if(divergentes.length > 12)
+              revisao2.avisos.push("E mais " + (divergentes.length - 12) +
                 " valor(es) divergentes entre as duas leituras, marcados com ⚠️.");
             revisaoCoord = revisao2;
           }
