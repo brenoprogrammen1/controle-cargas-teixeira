@@ -77,7 +77,7 @@ html[data-theme="dark"] .resumo-item.destaque strong{color:#ff8fa3}
 html[data-theme="dark"] .stepper button{color:#ff8fa3}
 .stepper button.mais{background:var(--vermelho);color:#fff}
 .stepper input{width:64px;text-align:center;padding:10px 4px;font-weight:800}
-.check-linha{display:flex;gap:10px;align-items:center;font-weight:500}
+.check-linha{display:flex;gap:10px;align-items:center;font-weight:500;padding:10px 0;min-height:44px}
 .check-linha input{width:22px;height:22px;accent-color:var(--vermelho)}
 .peso-produto{border:1px solid var(--borda);border-radius:14px;padding:14px;margin:12px 0}
 .peso-produto h3{margin:0 0 4px}
@@ -89,7 +89,7 @@ html[data-theme="dark"] .stepper button{color:#ff8fa3}
 .lista-pesos li:last-child{border-bottom:0}
 .lista-pesos .peso-valor{font-weight:800;min-width:96px}
 .lista-pesos .peso-meta{flex:1;color:var(--muted);font-size:13px}
-.btn-mini{border:1px solid var(--borda);background:var(--card);color:var(--texto);border-radius:9px;padding:7px 10px;font-size:14px;cursor:pointer}
+.btn-mini{border:1px solid var(--borda);background:var(--card);color:var(--texto);border-radius:9px;padding:10px 12px;min-height:44px;font-size:14px;cursor:pointer}
 .btn-mini.perigo{color:var(--alerta);border-color:var(--alerta)}
 .tabela-falta{width:100%;border-collapse:collapse;font-size:14px}
 .tabela-falta th,.tabela-falta td{padding:9px 6px;border-bottom:1px solid var(--borda);text-align:right;vertical-align:top}
@@ -110,3 +110,21 @@ hr{border:0;border-top:1px solid var(--borda);margin:18px 0}
 .vazio{color:var(--muted);text-align:center;padding:18px 8px}
 @media (max-width:420px){.resumo-item strong{font-size:23px}.stepper input{width:56px}.stepper button{width:44px;height:46px}}
 .revisao-linha select{flex:1;min-width:0;font-size:15px;padding:10px}
+
+/* Varredura 2026-12-22 */
+[hidden]{display:none!important}
+.input-arquivo{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.btn-arquivo{cursor:pointer}
+body:has(#input-planejamento:focus-visible) label[for="input-planejamento"],
+body:has(#input-foto:focus-visible) label[for="input-foto"],
+body:has(#input-restaurar:focus-visible) label[for="input-restaurar"]{outline:3px solid var(--vermelho,#c00);outline-offset:2px}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--vermelho,#c00);outline-offset:2px}
+.btn-mini{min-height:40px;padding:.45rem .7rem}
+.check-linha{padding:.5rem 0}
+summary{padding:.55rem 0;cursor:pointer}
+.tabela-falta td,.tabela-falta th,.chip-carga,.historico-item,.incidente,.revisao-linha{overflow-wrap:anywhere}
+.peso-linha input{min-width:0}
+a.btn[aria-disabled="true"]{opacity:.5;pointer-events:none}
+
+label.btn-arquivo:focus-visible{outline:3px solid var(--vermelho);outline-offset:2px}
+details summary{padding:12px 0;min-height:44px}

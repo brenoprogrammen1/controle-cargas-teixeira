@@ -98,6 +98,7 @@ function agoraISO(){ return new Date().toISOString(); }
 function fmtDataHora(iso){
   if(!iso) return "";
   const d = new Date(iso);
+  if(isNaN(d.getTime())) return "";
   return d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
 }
 function fmtKg(v){ return Number(v||0).toLocaleString("pt-BR",{minimumFractionDigits:3,maximumFractionDigits:3}) + " kg"; }
@@ -115,20 +116,100 @@ function carregar(){
   try{
     const bruto = localStorage.getItem(CHAVE);
     if(!bruto) return estadoPadrao();
-    const e = JSON.parse(bruto);
-    if(!e || !Array.isArray(e.cargas)) return estadoPadrao();
-    e.cargas.forEach(normalizarCarga);
-    return Object.assign(estadoPadrao(), e);
+    return sanearEstado(JSON.parse(bruto));
   }catch(err){ return estadoPadrao(); }
 }
 function salvar(){ try{ localStorage.setItem(CHAVE, JSON.stringify(estado)); }catch(err){} }
+/* Saneamento do estado (localStorage antigo/parcial ou backup restaurado):
+   um item corrompido nunca apaga o restante nem trava o render. Quantidades
+   viram inteiros finitos >= 0, ids duplicados/inseguros são regenerados,
+   arrays/objetos são conferidos e textos viram string. */
+function textoSeguro(v){ return v == null ? "" : String(v); }
+function qtdSegura(v){
+  const n = Math.floor(Number(v));
+  return isFinite(n) && n > 0 ? Math.min(n, 1000000) : 0;
+}
+function mapaQtdSeguro(mapa){
+  const saida = {};
+  if(mapa && typeof mapa === "object" && !Array.isArray(mapa)){
+    Object.entries(mapa).forEach(([produto, qtd]) => {
+      const q = qtdSegura(qtd);
+      if(q > 0) saida[String(produto)] = q;
+    });
+  }
+  return saida;
+}
+function dataSegura(v, padrao){
+  const d = v ? new Date(v) : null;
+  return d && !isNaN(d.getTime()) ? d.toISOString() : (padrao || agoraISO());
+}
 function normalizarCarga(c){
-  c.previsto = c.previsto || {}; c.carregado = c.carregado || {};
-  c.pesos = c.pesos || {}; c.incidentes = c.incidentes || [];
-  c.status = c.status || "aberta"; c.ordem = c.ordem || 1;
-  c.grupoId = c.grupoId || c.id;
+  if(!c || typeof c !== "object" || Array.isArray(c)) return null;
+  c.id = textoSeguro(c.id);
+  if(!/^[A-Za-z0-9_-]{1,64}$/.test(c.id)) c.id = novoId();
+  c.grupoId = textoSeguro(c.grupoId);
+  if(!/^[A-Za-z0-9_-]{1,64}$/.test(c.grupoId)) c.grupoId = c.id;
+  const numero = Math.floor(Number(c.numero));
+  c.numero = isFinite(numero) && numero > 0 ? numero : 1;
+  const ordem = Math.floor(Number(c.ordem));
+  c.ordem = isFinite(ordem) && ordem > 0 ? ordem : c.numero;
+  c.rotulo = textoSeguro(c.rotulo).trim() || ("Carga " + c.numero);
+  c.placa = textoSeguro(c.placa); c.motorista = textoSeguro(c.motorista);
+  c.destino = textoSeguro(c.destino); c.responsavel = textoSeguro(c.responsavel);
+  c.criadoEm = dataSegura(c.criadoEm);
+  c.atualizadoEm = dataSegura(c.atualizadoEm, c.criadoEm);
+  c.finalizadaEm = c.finalizadaEm ? dataSegura(c.finalizadaEm, null) : null;
+  c.status = textoSeguro(c.status).trim().toLowerCase() === "finalizada" ? "finalizada" : "aberta";
+  if(c.status !== "finalizada") c.finalizadaEm = null;
+  c.previsto = mapaQtdSeguro(c.previsto);
+  c.carregado = mapaQtdSeguro(c.carregado);
+  const pesos = {};
+  if(c.pesos && typeof c.pesos === "object" && !Array.isArray(c.pesos)){
+    Object.entries(c.pesos).forEach(([nome, lista]) => {
+      if(!Array.isArray(lista)) return;
+      pesos[String(nome)] = lista
+        .filter(r => r && typeof r === "object" && Number(r.peso) > 0 && isFinite(Number(r.peso)))
+        .map(r => ({ peso: Number(r.peso), em: dataSegura(r.em, c.criadoEm),
+                     responsavel: textoSeguro(r.responsavel),
+                     ...(r.corrigidoEm ? { corrigidoEm: dataSegura(r.corrigidoEm, null) } : {}) }));
+    });
+  }
+  c.pesos = pesos;
+  if(!c._pesosTocados || typeof c._pesosTocados !== "object" || Array.isArray(c._pesosTocados))
+    c._pesosTocados = {};
+  c.incidentes = (Array.isArray(c.incidentes) ? c.incidentes : [])
+    .filter(i => i && typeof i === "object" && !Array.isArray(i))
+    .map(i => ({ id: /^[A-Za-z0-9_-]{1,64}$/.test(textoSeguro(i.id)) ? textoSeguro(i.id) : novoId(),
+      em: dataSegura(i.em, c.criadoEm), hora: textoSeguro(i.hora),
+      responsavel: textoSeguro(i.responsavel), perdas: textoSeguro(i.perdas),
+      setor: textoSeguro(i.setor), descricao: textoSeguro(i.descricao) }));
   sincronizarPesos(c);
   return c;
+}
+function sanearEstado(e){
+  const base = estadoPadrao();
+  if(!e || typeof e !== "object" || Array.isArray(e)) return base;
+  base.responsavel = typeof e.responsavel === "string" ? e.responsavel.trim() : "";
+  base.tema = e.tema === "dark" || e.tema === "light" ? e.tema : "";
+  const vistas = new Set();
+  base.cargas = (Array.isArray(e.cargas) ? e.cargas : [])
+    .map(normalizarCarga).filter(Boolean)
+    .map(c => { if(vistas.has(c.id)) c.id = novoId(); vistas.add(c.id); return c; });
+  /* Ordem duplicada/inválida dentro do grupo furaria a sequência:
+     reordena 1..N mantendo a ordem atual (ordem, depois criação). */
+  const grupos = {};
+  base.cargas.forEach(c => { (grupos[c.grupoId] = grupos[c.grupoId] || []).push(c); });
+  Object.values(grupos).forEach(lista => {
+    const ordens = lista.map(c => c.ordem);
+    if(new Set(ordens).size !== ordens.length){
+      lista.slice().sort((a,b) => a.ordem - b.ordem ||
+        String(a.criadoEm).localeCompare(String(b.criadoEm)))
+        .forEach((c,i) => { c.ordem = i + 1; });
+    }
+  });
+  base.selecionadaId = base.cargas.some(c => c.id === e.selecionadaId)
+    ? e.selecionadaId : (base.cargas[0] ? base.cargas[0].id : null);
+  return base;
 }
 function novaCarga(dados){
   const c = Object.assign({
@@ -144,16 +225,26 @@ function cargaSelecionada(){
   return estado.cargas.find(c => c.id === estado.selecionadaId) || estado.cargas[0] || null;
 }
 function totais(c){
-  let previsto=0, carregado=0;
+  let previsto=0, carregado=0, falta=0;
   const produtos = new Set([...Object.keys(c.previsto), ...Object.keys(c.carregado)]);
-  produtos.forEach(p => { previsto += Number(c.previsto[p]||0); carregado += Number(c.carregado[p]||0); });
-  return { previsto, carregado, falta: Math.max(0, previsto-carregado) };
+  produtos.forEach(p => {
+    const prev = Number(c.previsto[p]||0), carr = Number(c.carregado[p]||0);
+    previsto += prev; carregado += carr;
+    /* Falta é por produto: excesso num produto não compensa falta em outro. */
+    falta += Math.max(0, prev - carr);
+  });
+  return { previsto, carregado, falta };
 }
 function cargaCompleta(c){
   const t = totais(c);
   if(c.status === "finalizada") return true;
   if(t.previsto <= 0) return false;
-  return Object.keys(c.previsto).every(p => Number(c.carregado[p]||0) >= Number(c.previsto[p]||0));
+  return Object.keys(c.previsto).filter(p => PRODUTOS.includes(p)).every(p => {
+    const variavel = VARIAVEL_POR_CATALOGO[p];
+    /* Peso variável só completa com peso registrado caixa a caixa. */
+    if(variavel) return (c.pesos[variavel.nome]||[]).length >= Number(c.previsto[p]||0);
+    return Number(c.carregado[p]||0) >= Number(c.previsto[p]||0);
+  });
 }
 function bloqueio(c){
   if(!c) return null;
@@ -208,9 +299,16 @@ function sincronizarPesos(c){
     }
   });
 }
+/* Teto de sanidade: nenhuma caixa dos pesos variáveis passa perto disso;
+   barra o clássico 13250 (vírgula esquecida) que estragaria o relatório. */
+const PESO_MAXIMO_CAIXA_KG = 100;
+function pesoValido(pesoKg){
+  const peso = Number(String(pesoKg).trim().replace(/\s/g,"").replace(",","."));
+  return peso > 0 && peso <= PESO_MAXIMO_CAIXA_KG ? peso : null;
+}
 function adicionarPeso(carga, produtoVariavel, pesoKg){
-  const peso = Number(String(pesoKg).replace(",","."));
-  if(!carga || !produtoVariavel || !(peso > 0)) return null;
+  const peso = pesoValido(pesoKg);
+  if(!carga || !produtoVariavel || peso === null) return null;
   if(!Array.isArray(carga.pesos[produtoVariavel.nome])) carga.pesos[produtoVariavel.nome] = [];
   carga._pesosTocados = carga._pesosTocados || {};
   carga._pesosTocados[produtoVariavel.nome] = true;
@@ -288,7 +386,8 @@ function tokensProduto(texto){
   const tokens = new Set();
   norm.split(" ").filter(Boolean).forEach(bruto => {
     let t = bruto;
-    if(["TEIXEIRA","TEIX","TE","PT","CX","UN","UNID","PC","Q","QUEIJO","PADRAO","C"].includes(t)) return;
+    if(t === "TEIX" || t === "TE") t = "TEIXEIRA";
+    if(["PT","CX","UN","UNID","PC","Q","QUEIJO","PADRAO","C"].includes(t)) return;
     if(t === "TIRA") t = "T";
     else if(t === "SOLTO") t = "S";
     else if(t === "PREM") t = "PREMIUM";
@@ -317,11 +416,18 @@ PRODUTOS.forEach(p => { TOKENS_CATALOGO[p] = tokensProduto(p); });
    oposta), não é o mesmo produto — melhor ir para "não reconhecidos". */
 const TOKENS_VARIANTE = ["CREMOSA","TABLETE","BLOCO","ZERO","POTE","SACHET","GRANEL",
   "PACK","ESPETO","INDUSTRIAL","MANTEMIX","TRAD","PREMIUM","GROSSO","FINO",
-  "MERCADAO","RESERVA","MESTRE"];
+  "MERCADAO","RESERVA"];
+/* Tipo do queijo é identidade: PARMESAO nunca vira MONTANHES e vice-versa. */
+const TOKENS_TIPO = ["PARMESAO","MONTANHES","PROOSDIJ","TROPICAL","COALHO","RICOTA","MINAS"];
+function marcaProduto(tokens){
+  if(tokens.has("MESTRE")) return "MESTRE CUCA";
+  if(tokens.has("TEIXEIRA")) return "TEIXEIRA";
+  return null;
+}
 function gruposTamanho(tokens){
   const grupos = []; const usados = new Set();
   tokens.forEach(t => {
-    if(/^\d+(?:X\d+)+KG?$/.test(t)){
+    if(/^\d+(?:X\d+)+(?:KG)?$/.test(t)){
       const partes = t.replace(/KG$/,"").split("X");
       const unidade = partes[partes.length-1] + (t.endsWith("KG") ? "KG" : "");
       grupos.push([t, unidade]); usados.add(t); usados.add(unidade);
@@ -338,33 +444,53 @@ function casarPorNome(textoNome){
   const tsLinha = linha.has("T") ? "T" : (linha.has("S") ? "S" : null);
   const salLinha = linha.has("CSAL") ? "CSAL" : (linha.has("SSAL") ? "SSAL" : null);
   const tamanhosLinha = gruposTamanho(linha);
-  let melhor = null, melhorNota = 0, segundaNota = 0;
+  const marcaLinha = marcaProduto(linha);
+  const candidatos = [];
   PRODUTOS.forEach(p => {
     const cat = TOKENS_CATALOGO[p];
     const tsCat = cat.has("T") ? "T" : (cat.has("S") ? "S" : null);
     if(tsLinha && tsCat !== tsLinha) return;
     const salCat = cat.has("CSAL") ? "CSAL" : (cat.has("SSAL") ? "SSAL" : null);
     if(salLinha && salCat !== salLinha) return;
+    const marcaCat = marcaProduto(cat);
+    if(marcaLinha && marcaCat && marcaCat !== marcaLinha) return;
     for(const v of TOKENS_VARIANTE){
       if(linha.has(v) !== cat.has(v)) return;
+    }
+    for(const tipo of TOKENS_TIPO){
+      if(linha.has(tipo) && !cat.has(tipo)) return;
     }
     if(linha.has("CUNHA") && !cat.has("CUNHA")) return;
     if(linha.has("FORMA") && !cat.has("FORMA")) return;
     /* Tamanho informado na linha precisa existir no candidato
-       (24X180 casa com 180; 18X280 não casa com 350 nem com "sem peso"). */
+       (24X180 casa com 180; 18X280 não casa com 350 nem com "sem peso").
+       Dimensão completa dos dois lados exige igualdade (25X40 ≠ 250X40). */
+    const dimsCat = [...cat].filter(t => /^\d+(?:X\d+)+(?:KG)?$/.test(t));
     for(const grupo of tamanhosLinha){
-      if(!grupo.some(t => cat.has(t))) return;
+      const dimLinha = grupo.find(t => t.includes("X"));
+      if(dimLinha && dimsCat.length){
+        if(!cat.has(dimLinha)) return;
+      } else if(!grupo.some(t => cat.has(t))) return;
     }
     let acertos = 0;
     linha.forEach(t => { if(cat.has(t)) acertos++; });
     const nota = (2 * acertos) / (linha.size + cat.size);
-    if(nota > melhorNota){ segundaNota = melhorNota; melhorNota = nota; melhor = p; }
-    else if(nota > segundaNota){ segundaNota = nota; }
+    candidatos.push({ produto:p, nota, marca: marcaProduto(cat) });
   });
+  candidatos.sort((a,b) => b.nota - a.nota);
+  const melhor = candidatos[0] || null;
+  const segundaNota = candidatos[1] ? candidatos[1].nota : 0;
+  /* Sem marca na linha e dois candidatos viáveis de marcas diferentes
+     (ex.: MONTANHES CUNHA 350G TEIXEIRA x MESTRE CUCA): não chuta. */
+  const ambiguidadeMarca = !marcaLinha && melhor && candidatos.some(c =>
+    c !== melhor && c.marca && melhor.marca && c.marca !== melhor.marca &&
+    c.nota >= 0.6 && melhor.nota - c.nota < 0.2);
   /* Empate/ambiguidade entre variantes: não chuta, vai para conferência. */
-  const aceito = melhor && melhorNota >= 0.6 && (melhorNota - segundaNota >= 0.07 || melhorNota >= 0.98);
-  return { produto: aceito ? melhor : null, nota: melhorNota, segunda: segundaNota,
-           candidato: melhor };
+  const aceito = melhor && !ambiguidadeMarca && melhor.nota >= 0.6 &&
+    (melhor.nota - segundaNota >= 0.07 || melhor.nota >= 0.98);
+  return { produto: aceito ? melhor.produto : null,
+           nota: melhor ? melhor.nota : 0, segunda: segundaNota,
+           candidato: melhor ? melhor.produto : null };
 }
 /* Remove código e a cauda numérica (FABRICA..FALTA) deixando só o nome. */
 function nomeDaLinha(texto){
@@ -499,8 +625,23 @@ function parsePlanejamentoText(texto, origem){
   linhas.forEach(linha => {
     const norm = normalizar(linha);
     if(/PEDIDOS CARGA|FALTA PRODUZIR|PLANEJAMENTO PRODUTIVO/.test(norm) && !extrairCodigo(linha)) return;
-    if(/^(CODIGO|PRODUTO|TOTAL|SUBTOTAL)\b/.test(norm) && !extrairCodigo(linha)) return;
-    const finais = extrairNumerosFinais(linha);
+    if(/^(CODIGO|PRODUTO)\b/.test(norm) && !extrairCodigo(linha)) return;
+    /* Linha de total nunca é produto, mesmo com código lido errado ao lado. */
+    if(/\b(TOTAL|SUBTOTAL)\b/.test(nomeDaLinha(linha).toUpperCase())) return;
+    let finais = extrairNumerosFinais(linha);
+    /* Milhar partido ("1 234", PDF/OCR): junta o par que sobra para as
+       colunas não desalinharem. */
+    const esperadoBruto = 2 + qtdCargas + 1;
+    while(finais.length > esperadoBruto){
+      let juntou = false;
+      for(let i = 0; i < finais.length - 1; i++){
+        if(finais[i] > 0 && finais[i] < 100 && finais[i+1] >= 100 && finais[i+1] <= 999){
+          finais.splice(i, 2, finais[i] * 1000 + finais[i+1]);
+          juntou = true; break;
+        }
+      }
+      if(!juntou) break;
+    }
     const produto = casarProduto(linha);
     const codigo = extrairCodigo(linha);
     if(!produto && !codigo && finais.length < 2) return; // rodapé/texto solto
@@ -518,9 +659,17 @@ function parsePlanejamentoText(texto, origem){
     const valores = {};
     (pedidos||[]).forEach((qtd, idx) => { if(qtd > 0) valores[idx+1] = qtd; });
     if(!produto){
+      /* Texto solto sem código e sem quantidades não vira item. */
+      if(!codigo && !Object.keys(valores).length) return;
       naoReconhecidos.push({ codigo: codigo||"",
         produto: nomeDaLinha(linha).slice(0,90) || linha.slice(0,90), valores });
       return;
+    }
+    if(codigo && CODIGO_PARA_CATALOGO[codigo]){
+      const porNome = casarPorNome(nomeDaLinha(linha));
+      if(porNome.produto && porNome.produto !== produto && porNome.nota >= 0.85)
+        avisos.push("Código " + codigo + " é " + produto +
+          ", mas o nome lido parece " + porNome.produto + ". Confira na conferência.");
     }
     if(!pedidos || finais.length < 3){
       naoReconhecidos.push({ codigo: codigo||"",
@@ -565,10 +714,21 @@ function numeroCelula(v){
   let s = String(v).trim();
   const parenteses = s.match(/^\((.+)\)$/);
   if(parenteses) s = "-" + parenteses[1];
-  if(/^-?\d{1,3}([.,]\d{3})+([.,]\d+)?$/.test(s))
-    s = s.replace(/([.,]\d{3})(?=[.,]|$)/g, m => m.slice(1)).replace(",", ".");
-  else s = s.replace(/\./g,"").replace(",",".");
-  const n = Number(s.replace(/[^0-9.-]/g,""));
+  /* Notação científica em texto ("1e3") é número, não "13". */
+  if(/^-?\d+(?:[.,]\d+)?[eE][+-]?\d+$/.test(s)){
+    const n = Number(s.replace(",", "."));
+    return isFinite(n) ? Math.round(n) : 0;
+  }
+  const m = s.match(/-?\d[\d.,]*/);
+  if(!m) return 0;
+  s = m[0];
+  if(s.includes(",")){
+    /* pt-BR: ponto é milhar, vírgula é decimal (1.234,00 / 20,00). */
+    s = s.replace(/\./g, "").replace(",", ".");
+  } else if(/^-?\d{1,3}(\.\d{3})+$/.test(s)){
+    s = s.replace(/\./g, "");
+  }
+  const n = Number(s);
   return isFinite(n) ? Math.round(n) : 0;
 }
 function detectarCabecalhoPlanilha(linhas, indice){
@@ -601,12 +761,35 @@ function detectarCabecalhoPlanilha(linhas, indice){
        senão a última linha de dados + cabeçalho repetido viraria "cabeçalho"
        e o item sumiria (tabelas empilhadas). */
     if(candidato.consumidas > 1 && !atualPareceCabecalho) return;
+    /* Combinar 2 linhas só vale se a linha de baixo tem cara de cabeçalho
+       ("1 (CX)"), não de dados — senão "PEDIDOS CARGA" + valor 10 da
+       primeira linha de produto inventa uma "Carga 10" e come o item. */
+    if(candidato.consumidas > 1){
+      const celulasBaixo = proxima.map(c => String(c == null ? "" : c).trim()).filter(Boolean);
+      const baixoPareceCabecalho = celulasBaixo.length > 0 && celulasBaixo.every(c =>
+        /^\(?CX\)?$/i.test(c) || /^\d{1,2}\s*(\(CX\))?$/i.test(c) ||
+        /PEDIDOS|CARGA/i.test(c));
+      const topoTemPedidos = atual.some(c => /PEDIDOS/i.test(String(c == null ? "" : c)));
+      if(topoTemPedidos && !baixoPareceCabecalho) return;
+    }
     const norm = candidato.celulas.map(c => normalizar(c));
     const pedidos = {};
+    let duplicadas = 0;
     norm.forEach((c,i) => {
       const m = c.match(/(?:PEDIDOS?\s+(?:DA\s+)?)?CARGA\s*0*(\d+)\b/);
-      if(m && /PEDIDO|CARGA/.test(c)) pedidos[Number(m[1])] = i;
+      if(m && /PEDIDO|CARGA/.test(c)){
+        const numero = Number(m[1]);
+        /* Número de carga são é 1..9; coluna duplicada mantém a primeira. */
+        if(numero >= 1 && numero <= 9){
+          if(pedidos[numero] === undefined) pedidos[numero] = i;
+          else duplicadas++;
+        }
+      }
     });
+    if(!Object.keys(pedidos).length){
+      const semNumero = norm.findIndex(c => /PEDIDOS/.test(c) && /CARGA/.test(c));
+      if(semNumero >= 0) pedidos[1] = semNumero;
+    }
     if(!Object.keys(pedidos).length) return;
     const codigo = norm.findIndex(c => /\bCODIGO\b|^COD\b|\bSKU\b/.test(c));
     let produto = norm.findIndex(c => /PRODUTO|ITEM|DESCRICAO|MERCADORIA/.test(c));
@@ -615,7 +798,7 @@ function detectarCabecalhoPlanilha(linhas, indice){
       produto = codigo + 1;
       if(Object.values(pedidos).includes(produto)) produto = -1;
     }
-    const mapa = { codigo, produto, pedidos };
+    const mapa = { codigo, produto, pedidos, duplicadas };
     if(!melhor || Object.keys(pedidos).length > Object.keys(melhor.mapa.pedidos).length)
       melhor = { mapa, consumidas: candidato.consumidas };
   });
@@ -632,6 +815,8 @@ function parsePlanejamentoRows(linhas, origem){
     const cabecalho = detectarCabecalhoPlanilha(lista, indice);
     if(cabecalho){
       mapa = cabecalho.mapa;
+      if(mapa.duplicadas)
+        avisos.push("Coluna PEDIDOS CARGA duplicada na planilha: valeu a primeira de cada número. Confira os valores.");
       ultimoCodigo = ""; ultimoNome = "";
       indice += cabecalho.consumidas - 1;
       continue;
@@ -642,20 +827,40 @@ function parsePlanejamentoRows(linhas, origem){
     let nome = mapa.produto >= 0 ? String(linha[mapa.produto]==null?"":linha[mapa.produto]).trim() : "";
     if(/^(TOTAL|SUBTOTAL)\b/.test(normalizar(nome))) continue;
     const valores = {};
+    let formulaSemValor = false;
     Object.entries(mapa.pedidos).forEach(([numero,col]) => {
+      if(linha[col] === "__FORMULA_SEM_VALOR__"){ formulaSemValor = true; return; }
       const qtd = numeroCelula(linha[col]);
       if(qtd > 0) valores[Number(numero)] = qtd;
+      else if(qtd < 0)
+        avisos.push("Quantidade negativa ignorada na Carga " + numero +
+          (nome ? " (" + nome + ")" : "") + ": confira a planilha.");
     });
+    if(formulaSemValor && (codigo || nome)){
+      naoReconhecidos.push({ codigo: extrairCodigo(codigo) || codigo,
+        produto: nome || codigo, valores: {} });
+      avisos.push("Item com fórmula sem valor calculado ficou para conferência manual: " +
+        (nome || codigo) + ".");
+    }
     if(!Object.keys(valores).length){
       if(codigo || nome){ ultimoCodigo = codigo; ultimoNome = nome; }
       continue;
     }
-    /* Células mescladas: produto/código só na primeira linha do bloco. */
-    if(!codigo && !nome && (ultimoCodigo || ultimoNome)){
-      codigo = ultimoCodigo; nome = ultimoNome;
+    /* Linha com quantidades mas sem código/produto (total sem rótulo ou
+       célula mesclada): nunca soma no produto anterior em silêncio —
+       aparece na conferência para mapear ou ignorar. */
+    if(!codigo && !nome){
+      naoReconhecidos.push({ codigo: "", produto: "(linha sem código/produto)", valores });
+      continue;
     }
     if(codigo || nome){ ultimoCodigo = codigo; ultimoNome = nome; }
     const produto = (codigo && CODIGO_PARA_CATALOGO[codigo]) || casarProduto(codigo + " " + nome);
+    if(produto && codigo && CODIGO_PARA_CATALOGO[codigo] && nome){
+      const porNome = casarPorNome(nome);
+      if(porNome.produto && porNome.produto !== produto && porNome.nota >= 0.85)
+        avisos.push("Código " + codigo + " é " + produto +
+          ", mas o nome na planilha parece " + porNome.produto + ". Confira na conferência.");
+    }
     if(!produto){
       naoReconhecidos.push({ codigo: extrairCodigo(codigo) || codigo,
         produto: nome || codigo, valores });
@@ -712,10 +917,33 @@ function expandirMescladas(aba){
 function parsePlanejamentoWorkbook(wb, origem){
   if(typeof XLSX === "undefined")
     throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
-  const revisoes = (wb.SheetNames||[]).map(nomeAba => {
-    const linhas = XLSX.utils.sheet_to_json(expandirMescladas(wb.Sheets[nomeAba]),
-      {header:1, raw:true, defval:""});
-    return parsePlanejamentoRows(linhas, origem);
+  const revisoes = [];
+  const assinaturas = new Set();
+  (wb.SheetNames||[]).forEach(nomeAba => {
+    const aba = expandirMescladas(wb.Sheets[nomeAba]);
+    Object.values(aba || {}).forEach(celula => {
+      if(celula && typeof celula === "object" && celula.f &&
+         (celula.v === undefined || celula.v === "")) celula.v = "__FORMULA_SEM_VALOR__";
+    });
+    const linhas = XLSX.utils.sheet_to_json(aba, {header:1, raw:true, defval:""});
+    const revisao = parsePlanejamentoRows(linhas, origem);
+    /* Aba repetida/histórico idêntico não pode multiplicar as quantidades. */
+    const assinatura = JSON.stringify([revisao.cargas, revisao.naoReconhecidos]);
+    if(revisao.temColunasPedidos && assinaturas.has(assinatura)){
+      revisao.cargas = []; revisao.naoReconhecidos = [];
+      revisao.avisos = (revisao.avisos||[]).concat(
+        "Aba \"" + nomeAba + "\" é idêntica a outra aba já lida e foi ignorada para não duplicar.");
+    } else if(revisao.temColunasPedidos){
+      assinaturas.add(assinatura);
+    }
+    /* Fórmula sem valor em cache chega vazia: avisa em vez de sumir. */
+    const formulasSemValor = Object.values(aba || {})
+      .filter(celula => celula && typeof celula === "object" && celula.f &&
+        (celula.v === undefined || celula.v === "")).length;
+    if(formulasSemValor && revisao.temColunasPedidos)
+      revisao.avisos = (revisao.avisos||[]).concat(
+        formulasSemValor + " célula(s) com fórmula sem valor calculado na planilha podem ter ficado de fora. Confira os itens na conferência.");
+    revisoes.push(revisao);
   });
   return mesclarRevisoes(revisoes, origem);
 }
@@ -723,10 +951,14 @@ function parsePlanejamentoWorkbook(wb, origem){
 function parseCsvTexto(texto){
   const linhasTexto = String(texto||"").replace(/^\uFEFF/,"").split(/\r?\n/).filter(l => l.trim());
   if(!linhasTexto.length) return [];
+  /* O cabeçalho manda: CSV brasileiro usa ";" e as vírgulas dos números
+     (1.234,00) não podem virar delimitador. */
+  const cabecalho = linhasTexto.find(l => /PEDIDOS|CODIGO|PRODUTO/i.test(l)) || linhasTexto[0];
   const delimitadores = [";", "\t", ","];
   const delimitador = delimitadores
-    .map(d => ({ d, n: linhasTexto.slice(0,5).reduce((s,l)=>s+l.split(d).length-1,0) }))
-    .sort((a,b)=>b.n-a.n)[0].d;
+    .map(d => ({ d, n: cabecalho.split(d).length - 1,
+                 total: linhasTexto.slice(0,5).reduce((s,l)=>s+l.split(d).length-1,0) }))
+    .sort((a,b) => (b.n - a.n) || (b.total - a.total))[0].d;
   return linhasTexto.map(linha => {
     const celulas = []; let atual = "", entreAspas = false;
     for(let i=0;i<linha.length;i++){
@@ -742,24 +974,60 @@ function parseCsvTexto(texto){
     return celulas;
   });
 }
+/* Se o CDN falhou ou ainda não chegou, tenta carregar a biblioteca na hora
+   do uso em vez de só dizer "tente de novo" sem mudar nada. */
+const BIBLIOTECAS_CDN = {
+  xlsx: { global:"XLSX", url:"https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" },
+  exceljs: { global:"ExcelJS", url:"https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" },
+  pdfjs: { global:"pdfjsLib", url:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" },
+  tesseract: { global:"Tesseract", url:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" }
+};
+const promessasBiblioteca = {};
+function garantirBiblioteca(nome){
+  const lib = BIBLIOTECAS_CDN[nome];
+  if(!lib || typeof window[lib.global] !== "undefined") return Promise.resolve(true);
+  if(promessasBiblioteca[nome]) return promessasBiblioteca[nome];
+  promessasBiblioteca[nome] = new Promise(resolve => {
+    const script = document.createElement("script");
+    script.src = lib.url;
+    script.onload = () => resolve(typeof window[lib.global] !== "undefined");
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+    setTimeout(() => resolve(typeof window[lib.global] !== "undefined"), 10000);
+  });
+  return promessasBiblioteca[nome];
+}
 async function lerArquivoExcel(arquivo){
+  const ehCsv = /\.csv$/i.test(arquivo.name||"") || /csv/.test(arquivo.type||"");
+  /* CSV lê pelo parser próprio (UTF-8, ";" brasileiro) e nem precisa da
+     biblioteca de Excel — funciona mesmo com o CDN fora do ar. */
+  if(ehCsv && arquivo.text){
+    const revisaoCsv = parsePlanejamentoRows(
+      parseCsvTexto(await arquivo.text()), "planilha CSV (" + arquivo.name + ")");
+    if(revisaoCsv.temColunasPedidos) return revisaoCsv;
+    if(typeof XLSX === "undefined")
+      throw new Error("Não encontrei colunas “PEDIDOS CARGA” nesse CSV. Confira se é o Planejamento Produtivo ou lance o previsto manualmente.");
+  }
+  if(typeof XLSX === "undefined"){
+    await garantirBiblioteca("xlsx");
+  }
   if(typeof XLSX === "undefined")
     throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo, ou lance o previsto manualmente.");
   const buffer = await arquivo.arrayBuffer();
   let wb;
   try{ wb = XLSX.read(buffer, {type:"array"}); }
   catch(err){ throw new Error("Arquivo de planilha inválido ou corrompido. Confira o arquivo ou lance o previsto manualmente."); }
-  let revisao = parsePlanejamentoWorkbook(wb, "planilha Excel (" + arquivo.name + ")");
-  if(!revisao.temColunasPedidos && /\.csv$/i.test(arquivo.name||"") && arquivo.text){
-    const linhasCsv = parseCsvTexto(await arquivo.text());
-    const revisaoCsv = parsePlanejamentoRows(linhasCsv, "planilha CSV (" + arquivo.name + ")");
-    if(revisaoCsv.temColunasPedidos) revisao = revisaoCsv;
-  }
+  const temConteudo = (wb.SheetNames||[]).some(nome =>
+    Object.keys(wb.Sheets[nome]||{}).some(k => !k.startsWith("!")));
+  if(!temConteudo)
+    throw new Error("Essa planilha está vazia (arquivo vazio, sem dados). Confira o arquivo ou lance o previsto manualmente.");
+  const revisao = parsePlanejamentoWorkbook(wb, "planilha Excel (" + arquivo.name + ")");
   if(!revisao.temColunasPedidos)
     throw new Error("Não encontrei colunas “PEDIDOS CARGA” nessa planilha. Confira se é o Planejamento Produtivo ou lance o previsto manualmente.");
   return revisao;
 }
 async function lerArquivoPdf(arquivo){
+  if(typeof pdfjsLib === "undefined") await garantirBiblioteca("pdfjs");
   if(typeof pdfjsLib === "undefined")
     throw new Error("Leitor de PDF não carregou. Verifique a internet e tente de novo, ou envie foto/lance manualmente.");
   try{
@@ -808,7 +1076,7 @@ async function lerArquivoPlanejamento(arquivo){
       status.textContent = resumoLeitura(revisao, "PDF lido:");
       mostrarRevisao(revisao); return;
     }
-    if(/\.(xlsx|xls|csv)$/.test(nome) || /spreadsheet|excel|csv/.test(arquivo.type||"")){
+    if(/\.(xlsx|xlsm|xlsb|xls|csv|tsv)$/.test(nome) || /spreadsheet|excel|csv/.test(arquivo.type||"")){
       status.textContent = "Lendo a planilha do planejamento...";
       const revisao = await lerArquivoExcel(arquivo);
       status.textContent = resumoLeitura(revisao, "Planilha lida:");
@@ -820,6 +1088,14 @@ async function lerArquivoPlanejamento(arquivo){
   }
 }
 function criarCargasDoPlanejamento(revisao){
+  /* Reimportar o mesmo planejamento não cria Carga 1 paralela em silêncio. */
+  const assinatura = (numero, itens) => numero + "|" + Object.entries(itens)
+    .filter(([,q]) => Number(q) > 0).sort().map(([p,q]) => p + "=" + Number(q)).join(";");
+  const jaExiste = (revisao.cargas||[]).some(cg => estado.cargas.some(c =>
+    c.status !== "finalizada" &&
+    assinatura(c.numero, c.previsto) === assinatura(cg.numero, cg.itens)));
+  if(jaExiste && !confirm("Já existe carga aberta com os mesmos previstos deste planejamento. " +
+    "Criar outra(s) carga(s) igual(is) mesmo assim?")) return [];
   const grupoId = novoId();
   const criadas = revisao.cargas
     .filter(c => Object.values(c.itens).some(v => Number(v) > 0))
@@ -837,10 +1113,14 @@ function criarCargasDoPlanejamento(revisao){
 }
 
 /* ---------- Relatório Excel (dados) ---------- */
+function celulaTexto(v){
+  const t = textoSeguro(v);
+  return t.length > 32000 ? t.slice(0, 32000) + "…" : t;
+}
 function dadosExcel(c){
   const quantidades = [
     ["RELATORIO DE CARGA","","","","","","","",""],
-    ["carga", c.rotulo, "placa", c.placa||"", "motorista", c.motorista||"", "destino", c.destino||"", ""],
+    ["carga", celulaTexto(c.rotulo), "placa", celulaTexto(c.placa), "motorista", celulaTexto(c.motorista), "destino", celulaTexto(c.destino), ""],
     ["responsavel", c.responsavel||estado.responsavel||"", "data/hora", fmtDataHora(c.criadoEm),
      "finalizada em", c.finalizadaEm ? fmtDataHora(c.finalizadaEm) : "", "", "", ""],
     ["produto","hora","quantidade","carga","previsto","falta","placa","motorista","responsavel"]
@@ -872,16 +1152,19 @@ function dadosExcel(c){
 
   const incidentes = [["incidente","danos/perdas","horario","responsavel","setor","carga","placa"]];
   (c.incidentes||[]).forEach(i => {
-    incidentes.push([i.descricao||"", i.perdas||"", i.hora||fmtDataHora(i.em),
-      i.responsavel||"", i.setor||"", c.rotulo, c.placa||""]);
+    incidentes.push([celulaTexto(i.descricao), celulaTexto(i.perdas), i.hora||fmtDataHora(i.em),
+      celulaTexto(i.responsavel), celulaTexto(i.setor), celulaTexto(c.rotulo), celulaTexto(c.placa)]);
   });
   return { quantidades, pesos, incidentes };
 }
 function nomeArquivoExcel(c){
-  const d = new Date(c.criadoEm || Date.now());
+  let d = new Date(c.criadoEm || Date.now());
+  if(isNaN(d.getTime())) d = new Date();
   const dd = String(d.getDate()).padStart(2,"0"), mm = String(d.getMonth()+1).padStart(2,"0");
+  const limpo = v => textoSeguro(v).normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^A-Za-z0-9]+/g,"").slice(0, 40);
   return "Relatorio_de_Carga_" + dd + "." + mm + "." + d.getFullYear() + "_" +
-    c.rotulo.replace(/\s+/g,"") + (c.placa ? "_" + c.placa.replace(/[^A-Za-z0-9]/g,"") : "") + ".xlsx";
+    (limpo(c.rotulo) || "Carga") + (limpo(c.placa) ? "_" + limpo(c.placa) : "") + ".xlsx";
 }
 function gerarWorkbook(c){
   if(typeof XLSX === "undefined") throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
@@ -941,7 +1224,7 @@ function montarAbaRelatorio(wb, nomeAba, dados, config){
     const ehTotal = /TOTAL/.test(String(valores[0]||""));
     valores.forEach((valor,i) => {
       const cell = ws.getCell(linha, i+1);
-      cell.value = valor;
+      cell.value = typeof valor === "string" ? celulaTexto(valor) : valor;
       estiloCelula(cell, {
         negrito: ehTotal,
         fundo: ehTotal ? "FCE8EC" : (idx%2 ? "FFF5F5" : "FFFFFF"),
@@ -992,11 +1275,13 @@ async function gerarRelatorioExcelJS(c){
   return wb;
 }
 async function gerarArquivoExcel(c){
+  if(typeof ExcelJS === "undefined") await garantirBiblioteca("exceljs");
   try{
     const wb = await gerarRelatorioExcelJS(c);
     const buffer = await wb.xlsx.writeBuffer();
     return { dados:buffer, nome:nomeArquivoExcel(c), estilizado:true };
   }catch(err){
+    if(typeof XLSX === "undefined") await garantirBiblioteca("xlsx");
     if(typeof XLSX === "undefined")
       throw new Error("Biblioteca de Excel não carregou. Verifique a internet e tente de novo.");
     const wb = gerarWorkbook(c);
@@ -1030,8 +1315,10 @@ function resumoTexto(c){
     const lista = c.pesos[p.nome] || [];
     if(lista.length){
       const total = lista.reduce((s,r)=>s+Number(r.peso||0),0);
-      linhas.push("- " + p.nome + ": " + lista.length + " cx pesadas, " + fmtKg(total) +
-        " (" + lista.map(r=>Number(r.peso).toLocaleString("pt-BR",{minimumFractionDigits:3})).join("; ") + ")");
+      const detalhe = lista.length <= 30
+        ? " (" + lista.map(r=>Number(r.peso).toLocaleString("pt-BR",{minimumFractionDigits:3})).join("; ") + ")"
+        : " (peso caixa a caixa no Excel)";
+      linhas.push("- " + p.nome + ": " + lista.length + " cx pesadas, " + fmtKg(total) + detalhe);
     }
   });
   if((c.incidentes||[]).length){
@@ -1063,8 +1350,11 @@ function mostrarAba(nome){
   ["carga","produtos","pesos","foto","incidentes","relatorio"].forEach(a => {
     $("aba-"+a).hidden = a !== nome;
   });
-  document.querySelectorAll("#nav-abas button").forEach(b =>
-    b.classList.toggle("ativa", b.dataset.aba === nome));
+  document.querySelectorAll("#nav-abas button").forEach(b => {
+    b.classList.toggle("ativa", b.dataset.aba === nome);
+    if(b.dataset.aba === nome) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   window.scrollTo({top:0});
 }
 function tabelaFalta(c){
@@ -1080,6 +1370,12 @@ function tabelaFalta(c){
   return html + "</tbody></table>";
 }
 function render(){
+  /* Re-render nao pode roubar o foco de quem esta lancando pelo teclado. */
+  const ativo = document.activeElement;
+  const chaveFoco = ativo && ativo.dataset
+    ? ["mais","menos","qtd","adicionarPeso","removerPeso","corrigirPeso","carga"]
+        .map(k => ativo.dataset[k] !== undefined ? [k, ativo.dataset[k]] : null).find(Boolean)
+    : null;
   aplicarTema();
   const logado = !!estado.responsavel;
   $("tela-entrada").hidden = logado;
@@ -1105,7 +1401,11 @@ function render(){
     $("lista-pesos").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
     $("lista-incidentes").innerHTML = '<p class="vazio">Nenhuma carga selecionada.</p>';
     $("btn-incidente").disabled = true;
-    $("link-whatsapp").href = "#"; $("link-email").href = "#";
+    $("btn-baixar-excel").disabled = true; $("btn-compartilhar").disabled = true;
+    $("btn-manual-previsto").disabled = true;
+    $("link-whatsapp").removeAttribute("href"); $("link-email").removeAttribute("href");
+    $("link-whatsapp").setAttribute("aria-disabled","true");
+    $("link-email").setAttribute("aria-disabled","true");
     $("lista-historico").innerHTML = '<p class="vazio">Nenhuma carga no histórico.</p>';
     return;
   }
@@ -1121,7 +1421,7 @@ function render(){
       : b ? '<span class="selo cinza">🔒 aguardando ' + esc(b.rotulo) + "</span>"
       : cargaCompleta(x) ? '<span class="selo ok">completa</span>' : '<span class="selo">aberta</span>';
     return '<button type="button" class="carga-chip' + (x.id===c.id?" selecionada":"") +
-      (b?" bloqueada":"") + (x.status==="finalizada"?" finalizada":"") + '" data-carga="' + x.id + '">' +
+      (b?" bloqueada":"") + (x.status==="finalizada"?" finalizada":"") + '" data-carga="' + esc(x.id) + '">' +
       "<strong>" + esc(x.rotulo) + " " + selo + "</strong>" +
       "<small>" + esc(x.placa || "sem placa") + " · " + t.carregado + "/" + t.previsto +
       " cx · falta " + t.falta + "<br>" + fmtDataHora(x.criadoEm) + "</small></button>";
@@ -1142,6 +1442,8 @@ function render(){
   $("res-carregado").textContent = t.carregado;
   $("res-falta").textContent = t.falta;
   $("barra-progresso").style.width = (t.previsto ? Math.min(100, t.carregado/t.previsto*100) : 0) + "%";
+  $("barra-progresso-wrap").setAttribute("aria-valuenow",
+    String(t.previsto ? Math.round(Math.min(100, t.carregado/t.previsto*100)) : 0));
   [["input-placa","placa"],["input-motorista","motorista"],["input-destino","destino"]].forEach(([id,campo])=>{
     const el = $(id);
     if(document.activeElement !== el) el.value = c[campo] || "";
@@ -1153,10 +1455,28 @@ function render(){
   $("lista-falta").innerHTML = tabelaFalta(c);
   $("lista-falta-foto").innerHTML = tabelaFalta(c);
 
+  $("btn-baixar-excel").disabled = false; $("btn-compartilhar").disabled = false;
+  $("btn-manual-previsto").disabled = !lancavel;
+  $("link-whatsapp").removeAttribute("aria-disabled");
+  $("link-email").removeAttribute("aria-disabled");
+  const abaVisivel = document.querySelector("section.aba:not([hidden])");
+  if(abaVisivel){
+    const nomeAba = abaVisivel.id.replace("aba-", "");
+    document.querySelectorAll("#nav-abas button").forEach(b => {
+      if(b.dataset.aba === nomeAba) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+  }
   renderProdutos(c, lancavel);
   renderPesos(c, lancavel);
   renderIncidentes(c, lancavel);
   renderRelatorio(c);
+  if(chaveFoco){
+    const attr = "data-" + chaveFoco[0].replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+    const valorAttr = String(chaveFoco[1]).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const alvo = document.querySelector("[" + attr + '="' + valorAttr + '"]');
+    if(alvo && !alvo.disabled) alvo.focus();
+  }
 }
 function renderProdutos(c, lancavel){
   const busca = normalizar($("busca-produto").value || "");
@@ -1177,10 +1497,10 @@ function renderProdutos(c, lancavel){
     const sub = (prev ? "Previsto " + prev + " · " + (falta ? '<span class="falta-num">falta ' + falta + "</span>" : '<span class="ok-num">completo ✓</span>') : "Sem previsto") +
       (variavel ? ' · <span class="selo">peso variável</span>' : "");
     const controle = variavel
-      ? '<button type="button" class="btn btn-secundario" data-ir-pesos="' + esc(variavel.nome) + '" ' + (lancavel?"":"disabled") + ">⚖️ " + carr + " cx<br>pesar</button>"
-      : '<div class="stepper"><button type="button" data-menos="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Diminuir">−</button>' +
+      ? '<button type="button" class="btn btn-secundario" data-ir-pesos="' + esc(variavel.nome) + '">⚖️ ' + carr + " cx<br>pesar</button>"
+      : '<div class="stepper"><button type="button" data-menos="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Diminuir caixas de ' + esc(p) + '">−</button>' +
         '<input type="number" min="0" step="1" inputmode="numeric" value="' + carr + '" data-qtd="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Caixas de ' + esc(p) + '">' +
-        '<button type="button" class="mais" data-mais="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Aumentar">+</button></div>';
+        '<button type="button" class="mais" data-mais="' + esc(p) + '" ' + (lancavel?"":"disabled") + ' aria-label="Aumentar caixas de ' + esc(p) + '">+</button></div>';
     return cabecalho + '<div class="produto"><div class="produto-info"><div class="produto-nome">' + esc(p) +
       '</div><div class="produto-sub">' + sub + "</div></div>" + controle + "</div>";
   }).join("") : '<p class="vazio">Nenhum produto encontrado.</p>';
@@ -1189,7 +1509,8 @@ function renderProdutos(c, lancavel){
   document.querySelectorAll("[data-menos]").forEach(b => b.addEventListener("click", () => alterarQtd(b.dataset.menos, -1)));
   document.querySelectorAll("[data-qtd]").forEach(inp => inp.addEventListener("change", () => {
     const c2 = cargaSelecionada(); if(!podeLancar(c2)) return render();
-    c2.carregado[inp.dataset.qtd] = Math.max(0, Math.floor(Number(inp.value)||0));
+    if(inp.value.trim() === "") return render(); /* limpar p/ redigitar nao zera */
+    c2.carregado[inp.dataset.qtd] = Math.min(1000000, Math.max(0, Math.floor(Number(inp.value)||0)));
     c2.atualizadoEm = agoraISO(); salvar(); render();
   }));
   document.querySelectorAll("[data-ir-pesos]").forEach(b => b.addEventListener("click", () => {
@@ -1204,6 +1525,10 @@ function alterarQtd(produto, delta){
   c.atualizadoEm = agoraISO(); salvar(); render();
 }
 function renderPesos(c, lancavel){
+  const digitados = {};
+  document.querySelectorAll("[data-peso-input]").forEach(inp => {
+    if(inp.value) digitados[inp.dataset.pesoInput] = inp.value;
+  });
   $("lista-pesos").innerHTML = PESOS_VARIAVEIS_ORDENADOS.map(p => {
     const lista = c.pesos[p.nome] || [];
     const total = lista.reduce((s,r)=>s+Number(r.peso||0),0);
@@ -1212,19 +1537,22 @@ function renderPesos(c, lancavel){
     const itens = lista.map((r,i) =>
       '<li><span class="peso-valor">Cx ' + (i+1) + ": " + fmtKg(r.peso) + '</span>' +
       '<span class="peso-meta">' + fmtDataHora(r.em) + (r.responsavel ? " · " + esc(r.responsavel) : "") + "</span>" +
-      '<button type="button" class="btn-mini" data-corrigir-peso="' + esc(p.nome) + "|" + i + '" ' + (lancavel?"":"disabled") + ">Corrigir</button>" +
-      '<button type="button" class="btn-mini perigo" data-remover-peso="' + esc(p.nome) + "|" + i + '" ' + (lancavel?"":"disabled") + ">Remover</button></li>"
+      '<button type="button" class="btn-mini" data-corrigir-peso="' + esc(p.nome) + "|" + i + '" ' + (lancavel?"":"disabled") + ' aria-label="Corrigir peso da caixa ' + (i+1) + " de " + esc(p.nome) + '">Corrigir</button>' +
+      '<button type="button" class="btn-mini perigo" data-remover-peso="' + esc(p.nome) + "|" + i + '" ' + (lancavel?"":"disabled") + ' aria-label="Remover caixa ' + (i+1) + " de " + esc(p.nome) + '">Remover</button></li>' 
     ).join("");
     return '<div class="peso-produto"><h3>' + esc(p.nome) + '</h3>' +
       '<p class="meta">Código ' + p.codigo + (prev ? " · Previsto " + prev + " cx · Falta " + Math.max(0, prev-lista.length) + " cx" : "") + "</p>" +
       "<p><strong>" + lista.length + " caixa(s) pesada(s)</strong> · Total <strong>" + fmtKg(total) + "</strong>" +
       (lista.length ? " · Média " + fmtKg(media) : "") + "</p>" +
-      '<div class="peso-linha"><input type="number" min="0" step="0.001" inputmode="decimal" placeholder="Peso da caixa (kg) Ex.: 13,250" data-peso-input="' + esc(p.nome) + '" ' + (lancavel?"":"disabled") + ' aria-label="Peso da caixa de ' + esc(p.nome) + '">' +
+      '<div class="peso-linha"><input type="text" inputmode="decimal" autocomplete="off" placeholder="Peso da caixa (kg) Ex.: 13,250" data-peso-input="' + esc(p.nome) + '" ' + (lancavel?"":"disabled") + ' aria-label="Peso da caixa de ' + esc(p.nome) + '">' +
       '<button type="button" class="btn btn-primario" data-adicionar-peso="' + esc(p.nome) + '" ' + (lancavel?"":"disabled") + ">+ Adicionar caixa</button></div>" +
       (lista.length ? '<ul class="lista-pesos">' + itens + "</ul>" : '<p class="meta">Nenhuma caixa pesada ainda nesta carga.</p>') +
       "</div>";
   }).join("");
 
+  document.querySelectorAll("[data-peso-input]").forEach(inp => {
+    if(digitados[inp.dataset.pesoInput]) inp.value = digitados[inp.dataset.pesoInput];
+  });
   document.querySelectorAll("[data-adicionar-peso]").forEach(b => b.addEventListener("click", () => {
     const nome = b.dataset.adicionarPeso;
     const produto = PESOS_VARIAVEIS.find(p => p.nome === nome);
@@ -1232,7 +1560,7 @@ function renderPesos(c, lancavel){
     const c2 = cargaSelecionada();
     if(!podeLancar(c2)){ toast("Esta carga está bloqueada ou finalizada."); return; }
     const reg = adicionarPeso(c2, produto, inp.value);
-    if(!reg){ toast("Digite um peso válido em kg."); inp.focus(); return; }
+    if(!reg){ toast("Digite um peso válido em kg (até " + PESO_MAXIMO_CAIXA_KG + " kg por caixa)."); inp.focus(); return; }
     salvar(); render(); mostrarAba("pesos");
     toast("Caixa " + c2.pesos[nome].length + " registrada: " + fmtKg(reg.peso));
     const novo = document.querySelector('[data-peso-input="' + CSS.escape(nome) + '"]');
@@ -1260,8 +1588,8 @@ function renderPesos(c, lancavel){
     const novo = prompt("Corrigir peso da caixa " + (Number(idx)+1) + " de " + nome + " (kg):",
       String(reg.peso).replace(".",","));
     if(novo === null) return;
-    const peso = Number(String(novo).replace(",","."));
-    if(!(peso > 0)){ toast("Peso inválido."); return; }
+    const peso = pesoValido(novo);
+    if(peso === null){ toast("Peso inválido (use até " + PESO_MAXIMO_CAIXA_KG + " kg por caixa)."); return; }
     reg.peso = peso; reg.corrigidoEm = agoraISO(); c2.atualizadoEm = agoraISO();
     salvar(); render(); mostrarAba("pesos"); toast("Peso corrigido para " + fmtKg(peso));
   }));
@@ -1269,11 +1597,31 @@ function renderPesos(c, lancavel){
 function renderIncidentes(c, lancavel){
   if(!$("inc-responsavel").value) $("inc-responsavel").value = estado.responsavel || "";
   $("btn-incidente").disabled = !lancavel;
+  ["inc-hora","inc-responsavel","inc-descricao","inc-perdas","inc-setor"]
+    .forEach(id => { $(id).disabled = !lancavel; });
   $("lista-incidentes").innerHTML = (c.incidentes||[]).length ? c.incidentes.map(i =>
     '<div class="incidente"><p><strong>' + esc(i.descricao||"Incidente") + "</strong></p>" +
     "<p>Hora: " + esc(i.hora||fmtDataHora(i.em)) + " · Responsável: " + esc(i.responsavel||"-") +
-    " · Setor: " + esc(i.setor||"-") + "</p><p>Perdas/danos: " + esc(i.perdas||"-") + "</p></div>"
+    " · Setor: " + esc(i.setor||"-") + "</p><p>Perdas/danos: " + esc(i.perdas||"-") + "</p>" +
+    '<button type="button" class="btn-mini perigo" data-excluir-incidente="' + esc(i.id) + '" ' +
+    (lancavel ? "" : "disabled") + ' aria-label="Excluir incidente das ' +
+    esc(i.hora||fmtDataHora(i.em)) + '">Excluir incidente</button></div>'
   ).join("") : '<p class="vazio">Nenhum incidente nesta carga.</p>';
+  document.querySelectorAll("[data-excluir-incidente]").forEach(b =>
+    b.addEventListener("click", () => {
+      const c2 = cargaSelecionada();
+      if(!podeLancar(c2)) return;
+      const idx = c2.incidentes.findIndex(i => i.id === b.dataset.excluirIncidente);
+      if(idx < 0) return;
+      const i = c2.incidentes[idx];
+      if(!confirm("Excluir este incidente?\n\n" + (i.hora || fmtDataHora(i.em)) +
+        (i.descricao ? " — " + i.descricao : "") +
+        (i.perdas ? "\nPerdas/danos: " + i.perdas : "") +
+        "\n\nEle sai também do relatório.")) return;
+      c2.incidentes.splice(idx, 1);
+      c2.atualizadoEm = agoraISO(); salvar(); render();
+      toast("Incidente excluído.");
+    }));
 }
 function renderRelatorio(c){
   const texto = resumoTexto(c);
@@ -1287,15 +1635,20 @@ function renderRelatorio(c){
       (x.status==="finalizada" ? '<span class="selo ok">finalizada</span>' : '<span class="selo">aberta</span>') + "</p>" +
       "<p>" + fmtDataHora(x.criadoEm) + " · Placa " + esc(x.placa||"-") + " · Motorista " + esc(x.motorista||"-") +
       " · " + t.carregado + "/" + t.previsto + " cx · Resp. " + esc(x.responsavel||"-") + "</p>" +
-      '<div class="linha-botoes"><button type="button" class="btn btn-secundario" data-reabrir="' + x.id + '">' +
+      '<div class="linha-botoes"><button type="button" class="btn btn-secundario" data-reabrir="' + esc(x.id) + '">' +
       (x.status==="finalizada" ? "Reabrir carga" : "Abrir carga") + "</button>" +
-      '<button type="button" class="btn btn-secundario" data-excel="' + x.id + '">Baixar Excel</button>' +
-      '<button type="button" class="btn btn-secundario btn-excluir-historico" data-excluir="' + x.id + '">🗑️ Excluir carga</button></div></div>';
+      '<button type="button" class="btn btn-secundario" data-excel="' + esc(x.id) + '">Baixar Excel</button>' +
+      '<button type="button" class="btn btn-secundario btn-excluir-historico" data-excluir="' + esc(x.id) + '">🗑️ Excluir carga</button></div></div>';
   }).join("");
   document.querySelectorAll("[data-reabrir]").forEach(b => b.addEventListener("click", () => {
     const x = estado.cargas.find(y => y.id === b.dataset.reabrir);
     if(x && x.status === "finalizada"){
-      if(!confirm("Reabrir a " + x.rotulo + " para novos lançamentos?")) return;
+      const posteriorLancada = estado.cargas.some(y => y.grupoId === x.grupoId &&
+        y.ordem > x.ordem && totais(y).carregado > 0);
+      const aviso = posteriorLancada
+        ? "\n\nAtenção: carga posterior já tem lançamentos e volta a ficar bloqueada até esta completar ou finalizar de novo."
+        : "";
+      if(!confirm("Reabrir a " + x.rotulo + " para novos lançamentos?" + aviso)) return;
       x.status = "aberta"; x.finalizadaEm = null;
     }
     estado.selecionadaId = b.dataset.reabrir; salvar(); render(); mostrarAba("carga");
@@ -1330,9 +1683,12 @@ function mostrarRevisao(revisao){
       '<p class="meta">Escolha o produto correspondente ou deixe em “Ignorar este item”.</p>' +
       naoRec.map((item,i) =>
         '<div class="revisao-linha"><span>' + esc((item.codigo?item.codigo+" ":"") + item.produto) +
-        " — " + (Object.entries(item.valores).length
-          ? Object.entries(item.valores).map(([n,q])=>"Carga "+n+": "+q+" cx").join(", ")
-          : "sem quantidades lidas (confira a foto/arquivo e lance manualmente se for item real)") + "</span>" +
+        (Object.entries(item.valores).length
+          ? Object.entries(item.valores).map(([n,q]) =>
+              ' Carga ' + n + ': <input type="number" min="0" step="1" inputmode="numeric" value="' + q +
+              '" data-nao-reconhecido-qtd="' + i + "|" + n +
+              '" aria-label="Quantidade do item não reconhecido na Carga ' + n + '"> cx').join("")
+          : " — sem quantidades lidas (confira a foto/arquivo e lance manualmente se for item real)") + "</span>" +
         '<select data-nao-reconhecido="' + i + '" aria-label="Produto correspondente">' + opcoesProduto + "</select></div>"
       ).join("") + "</div>"
     : "";
@@ -1355,23 +1711,51 @@ function mostrarRevisao(revisao){
     '<button id="btn-aplicar-revisao" class="btn btn-primario btn-grande" type="button">Aplicar e criar carga(s)</button>' +
     '<button id="btn-cancelar-revisao" class="btn btn-secundario btn-grande" type="button">Cancelar</button>';
   $("btn-aplicar-revisao").addEventListener("click", () => {
+    if(!revisaoPendente) return;
+    /* Valor vazio/inválido não apaga item nem a revisão: corrige e reaplica. */
+    let invalido = null;
+    document.querySelectorAll("[data-revisao], [data-nao-reconhecido-qtd]").forEach(inp => {
+      if(!invalido && (inp.value.trim() === "" || !(Number(inp.value) >= 0))) invalido = inp;
+    });
+    if(invalido){
+      toast("Quantidade inválida na conferência. Corrija o valor destacado (0 remove o item).");
+      invalido.focus(); if(invalido.select) invalido.select();
+      return;
+    }
+    const revisao = JSON.parse(JSON.stringify(revisaoPendente));
     document.querySelectorAll("[data-revisao]").forEach(inp => {
       const corte = inp.dataset.revisao.indexOf("|");
       const ci = Number(inp.dataset.revisao.slice(0,corte));
       const produto = inp.dataset.revisao.slice(corte+1);
-      revisaoPendente.cargas[ci].itens[produto] = Math.max(0, Math.floor(Number(inp.value)||0));
+      revisao.cargas[ci].itens[produto] =
+        Math.min(1000000, Math.floor(Number(inp.value)));
+    });
+    document.querySelectorAll("[data-nao-reconhecido-qtd]").forEach(inp => {
+      const [i, numero] = inp.dataset.naoReconhecidoQtd.split("|");
+      const item = (revisao.naoReconhecidos||[])[Number(i)];
+      if(item) item.valores[numero] = Math.min(1000000, Math.floor(Number(inp.value)));
     });
     document.querySelectorAll("[data-nao-reconhecido]").forEach(sel => {
-      const item = (revisaoPendente.naoReconhecidos||[])[Number(sel.dataset.naoReconhecido)];
+      const item = (revisao.naoReconhecidos||[])[Number(sel.dataset.naoReconhecido)];
       if(!item || !sel.value) return;
       Object.entries(item.valores).forEach(([numero,qtd]) => {
-        let cg = revisaoPendente.cargas.find(x => x.numero === Number(numero));
-        if(!cg){ cg = {numero:Number(numero), itens:{}}; revisaoPendente.cargas.push(cg); }
+        if(!(Number(qtd) > 0)) return;
+        let cg = revisao.cargas.find(x => x.numero === Number(numero));
+        if(!cg){ cg = {numero:Number(numero), itens:{}}; revisao.cargas.push(cg); }
         cg.itens[sel.value] = (cg.itens[sel.value]||0) + Number(qtd||0);
       });
     });
-    revisaoPendente.cargas.sort((a,b)=>a.numero-b.numero);
-    const criadas = criarCargasDoPlanejamento(revisaoPendente);
+    revisao.cargas.sort((a,b)=>a.numero-b.numero);
+    revisao.cargas = revisao.cargas.filter(cg =>
+      Object.values(cg.itens).some(q => Number(q) > 0));
+    if(!revisao.cargas.length){
+      toast("Nenhuma quantidade maior que zero para aplicar. Confira os valores.");
+      return;
+    }
+    /* Reimportar o mesmo planejamento não pode criar Carga 1 paralela
+       lançável em silêncio. */
+    const criadas = criarCargasDoPlanejamento(revisao);
+    if(!criadas.length){ toast("Importação cancelada: já existe carga igual aberta."); return; }
     revisaoPendente = null; caixa.innerHTML = "";
     render(); mostrarAba("carga");
     toast(criadas.length + " carga(s) criada(s) a partir do planejamento.");
@@ -1457,6 +1841,7 @@ function faixasDoCanvas(canvas){
 }
 async function lerFoto(arquivo){
   const status = $("ocr-status");
+  if(typeof Tesseract === "undefined") await garantirBiblioteca("tesseract");
   if(typeof Tesseract === "undefined"){
     status.textContent = "A leitura de foto precisa de internet para carregar o leitor (OCR). Verifique a conexão ou lance o previsto manualmente.";
     return;
@@ -1540,19 +1925,22 @@ function ligarEventos(){
   const entrar = () => {
     const nome = $("input-nome").value.trim();
     if(!nome){ toast("Digite seu nome para entrar."); $("input-nome").focus(); return; }
-    estado.responsavel = nome; salvar(); render(); mostrarAba("carga");
+    estado.responsavel = nome; $("inc-responsavel").value = nome; salvar(); render(); mostrarAba("carga");
     toast("Olá, " + nome + "! Nome salvo neste aparelho.");
   };
   $("btn-entrar").addEventListener("click", entrar);
   $("input-nome").addEventListener("keydown", e => { if(e.key === "Enter") entrar(); });
   $("btn-trocar-responsavel").addEventListener("click", () => {
-    estado.responsavel = ""; salvar(); render();
+    estado.responsavel = ""; $("inc-responsavel").value = ""; salvar(); render();
     $("input-nome").value = ""; $("input-nome").focus();
   });
   document.querySelectorAll("#nav-abas button").forEach(b =>
     b.addEventListener("click", () => mostrarAba(b.dataset.aba)));
   $("btn-nova-carga").addEventListener("click", () => {
-    const numero = estado.cargas.length + 1;
+    const numero = estado.cargas.reduce((m,c) => {
+      const doRotulo = /^Carga\s+(\d+)$/.exec(c.rotulo||"");
+      return Math.max(m, c.numero||0, doRotulo ? Number(doRotulo[1]) : 0);
+    }, 0) + 1;
     const c = novaCarga({rotulo:"Carga " + numero, numero, ordem:1});
     estado.cargas.push(c); estado.selecionadaId = c.id; salvar(); render(); mostrarAba("carga");
     toast("Nova carga criada. Informe placa e motorista.");
@@ -1602,7 +1990,11 @@ function ligarEventos(){
   $("btn-manual-previsto").addEventListener("click", () => {
     const c = cargaSelecionada();
     if(!podeLancar(c)){ toast("Esta carga está bloqueada ou finalizada."); return; }
-    const qtd = Math.max(0, Math.floor(Number($("manual-qtd").value)||0));
+    if($("manual-qtd").value.trim() === "" || !(Number($("manual-qtd").value) >= 0)){
+      toast("Digite a quantidade prevista (0 apaga o previsto).");
+      $("manual-qtd").focus(); return;
+    }
+    const qtd = Math.min(1000000, Math.floor(Number($("manual-qtd").value)));
     c.previsto[manual.value] = qtd;
     c.atualizadoEm = agoraISO(); salvar(); render(); mostrarAba("foto");
     toast("Previsto de " + manual.value + " definido para " + qtd + " cx nesta carga.");
@@ -1647,7 +2039,13 @@ function ligarEventos(){
       }
     }catch(err){
       if(err && err.name === "AbortError") return;
-      $("relatorio-status").textContent = err.message || "Não foi possível compartilhar.";
+      /* Share recusado pelo aparelho: baixa o Excel em vez de erro cru. */
+      try{
+        await baixarExcel(c);
+        $("relatorio-status").textContent = "O aparelho não deixou compartilhar o arquivo; Excel baixado para anexar manualmente no WhatsApp/e-mail.";
+      }catch(err2){
+        $("relatorio-status").textContent = "Não foi possível compartilhar nem baixar o Excel. Verifique a internet e tente de novo.";
+      }
     }
   });
   $("btn-backup").addEventListener("click", () => {
@@ -1655,7 +2053,8 @@ function ligarEventos(){
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = "backup-controle-cargas.json";
-    a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
     toast("Backup exportado. Guarde esse arquivo.");
   });
   $("input-restaurar").addEventListener("change", e => {
@@ -1664,26 +2063,46 @@ function ligarEventos(){
     arquivo.text().then(texto => {
       const dados = JSON.parse(texto);
       if(!dados || !Array.isArray(dados.cargas)) throw new Error("arquivo inválido");
-      if(!confirm("Restaurar o backup? Os dados atuais deste aparelho serão substituídos.")) return;
-      estado = Object.assign(estadoPadrao(), dados);
-      estado.cargas.forEach(normalizarCarga);
+      /* Saneia numa cópia primeiro: backup corrompido nunca toca o estado
+         atual, nem em memória. */
+      const saneado = sanearEstado(dados);
+      if(dados.cargas.length && !saneado.cargas.length)
+        throw new Error("arquivo inválido");
+      if(!confirm("Restaurar o backup com " + saneado.cargas.length +
+        " carga(s)? Os dados atuais deste aparelho serão substituídos.")) return;
+      estado = saneado;
+      $("inc-responsavel").value = estado.responsavel || "";
       salvar(); render(); mostrarAba("relatorio"); toast("Backup restaurado.");
-    }).catch(()=>toast("Não consegui restaurar: arquivo de backup inválido."));
+    }).catch(()=>toast("Não consegui restaurar: arquivo de backup inválido. Seus dados atuais não foram alterados."));
     e.target.value = "";
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+/* O script fica no fim do body: inicia já, sem esperar os CDN lentos
+   (DOMContentLoaded só dispara depois dos scripts defer do head). */
+function iniciarApp(){
   if(estado.responsavel) $("input-nome").value = estado.responsavel;
   ligarEventos();
   render();
+}
+if(document.readyState === "loading" && !document.getElementById("btn-entrar"))
+  document.addEventListener("DOMContentLoaded", iniciarApp);
+else iniciarApp();
+/* Duas abas no mesmo aparelho: a outra aba salvou, esta recarrega em vez
+   de sobrescrever os lançamentos dela no próximo salvar(). */
+window.addEventListener("storage", e => {
+  if(e.key !== CHAVE || !e.newValue) return;
+  try{
+    estado = sanearEstado(JSON.parse(e.newValue));
+    render();
+  }catch(err){}
 });
 
 /* Exposto para testes locais automatizados. */
 window.__controleCargas = {
   PRODUTOS, PRODUTOS_ORDENADOS, PESOS_VARIAVEIS, PESOS_VARIAVEIS_ORDENADOS,
   GRUPOS_PRODUTOS, grupoProduto, compararProdutos, ordenarProdutos,
-  parsePlanejamentoText, parsePlanejamentoRows, casarProduto, parseCsvTexto,
+  parsePlanejamentoText, parsePlanejamentoRows, casarProduto, casarPorNome, tokensProduto, parseCsvTexto,
   resumoLeitura, MARCADOR_IMPORTACAO,
   parsePlanejamentoWorkbook, lerArquivoExcel, lerArquivoPdf, lerArquivoPlanejamento,
   criarCargasDoPlanejamento, gerarRelatorioExcelJS, gerarArquivoExcel, baixarExcel,

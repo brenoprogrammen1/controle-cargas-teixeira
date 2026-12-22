@@ -5,11 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#c8102e">
 <title>Controle de Cargas — Teixeira</title>
-<link rel="stylesheet" href="style.css">
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+<link rel="stylesheet" href="style.css?v=varredura-2026-12-22">
 </head>
 <body>
 <header class="topo">
@@ -44,7 +40,7 @@
       <button id="btn-nova-carga" class="btn btn-secundario" type="button">+ Nova carga manual</button>
       <button id="btn-foto-inicio" class="btn btn-secundario" type="button">📷 Planejamento (foto/PDF/Excel)</button>
     </div>
-    <p id="aviso-bloqueio" class="aviso-bloqueio" hidden></p>
+    <p id="aviso-bloqueio" class="aviso-bloqueio" role="alert" hidden></p>
   </section>
 
   <!-- ABA CARGA -->
@@ -57,7 +53,7 @@
         <div class="resumo-item"><span>Carregado</span><strong id="res-carregado">0</strong></div>
         <div class="resumo-item destaque"><span>Falta</span><strong id="res-falta">0</strong></div>
       </div>
-      <div class="barra"><div id="barra-progresso"></div></div>
+      <div class="barra" role="progressbar" aria-label="Progresso do carregamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="barra-progresso-wrap"><div id="barra-progresso"></div></div>
       <label for="input-placa">Placa do caminhão</label>
       <input id="input-placa" type="text" placeholder="Ex.: ABC1D23" autocapitalize="characters">
       <label for="input-motorista">Nome do motorista</label>
@@ -100,11 +96,11 @@
       <h2>Planejamento Produtivo — foto, PDF ou Excel</h2>
       <p class="meta">Suba o arquivo do planejamento em <strong>foto, PDF ou planilha Excel</strong> (.xlsx, .xls ou .csv). O app lê <strong>somente as colunas “PEDIDOS CARGA”</strong> (ignora Fábrica, Estoque e Falta Produzir). Você confere e corrige antes de aplicar. A leitura de foto/PDF/Excel precisa de internet.</p>
       <label class="btn btn-primario btn-grande btn-arquivo" for="input-planejamento">📁 Subir foto, PDF ou Excel do planejamento</label>
-      <input id="input-planejamento" type="file" accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv" hidden>
+      <input id="input-planejamento" class="input-arquivo" type="file" accept="image/*,application/pdf,.pdf,.xlsx,.xlsm,.xlsb,.xls,.csv,.tsv">
       <div class="linha-botoes">
         <label class="btn btn-secundario btn-arquivo" for="input-foto">📷 Tirar foto agora</label>
       </div>
-      <input id="input-foto" type="file" accept="image/*" capture="environment" hidden>
+      <input id="input-foto" class="input-arquivo" type="file" accept="image/*" capture="environment">
       <p id="ocr-status" class="meta" role="status"></p>
       <details>
         <summary>Não leu? Colar texto ou lançar previsto manualmente</summary>
@@ -169,7 +165,7 @@
       <div class="linha-botoes">
         <button id="btn-backup" class="btn btn-secundario" type="button">Exportar backup</button>
         <label class="btn btn-secundario btn-arquivo" for="input-restaurar">Restaurar backup</label>
-        <input id="input-restaurar" type="file" accept="application/json,.json" hidden>
+        <input id="input-restaurar" class="input-arquivo" type="file" accept="application/json,.json">
       </div>
       <hr>
       <button id="btn-trocar-responsavel" class="btn btn-secundario" type="button">Trocar responsável</button>
@@ -188,6 +184,10 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="app.js?v=importacao-v2-2026-12-21"></script>
+<script src="app.js?v=varredura-2026-12-22"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F" crossorigin="anonymous"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" integrity="sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
 </body>
 </html>
