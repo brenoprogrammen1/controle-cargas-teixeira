@@ -98,6 +98,8 @@ html[data-theme="dark"] .stepper button{color:#ff8fa3}
 .revisao-linha{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--borda)}
 .revisao-linha span{flex:1;font-size:14px}
 .revisao-linha input{width:88px;text-align:center}
+.revisao-suspeito{color:#b45309;font-weight:700;white-space:nowrap}
+.revisao-linha input.suspeito{border:2px solid #d97706;background:rgba(217,119,6,.14)}
 .incidente,.historico-item{border:1px solid var(--borda);border-radius:12px;padding:12px;margin:10px 0}
 .incidente p,.historico-item p{margin:4px 0;font-size:14px}
 .nav-abas{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(6,1fr);background:var(--card);border-top:2px solid var(--vermelho);padding-bottom:env(safe-area-inset-bottom)}

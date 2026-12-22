@@ -730,13 +730,24 @@ function corrigirPalavrasOCR(linha){
 }
 function detectarQtdCargas(texto, linhas){
   const norm = normalizar(corrigirPalavrasOCR(texto));
-  const numeros = [...norm.matchAll(/PEDIDOS CARGA\s*(\d+)/g)].map(m => Number(m[1]));
-  let qtd = numeros.length ? Math.max(...numeros) : 0;
+  const numeros = [...new Set(
+    [...norm.matchAll(/PEDIDOS CARGA\s*(\d+)/g)].map(m => Number(m[1])))];
+  /* Número lido no cabeçalho só vale se a sequência for quase contígua
+     (1,2,4 = uma coluna não lida). "PEDIDOS CARGA 7" com 4 colunas é OCR
+     errando o 4 — nunca inventa Carga 7. Quem manda é a contagem de
+     colunas "PEDIDOS CARGA" do cabeçalho, numeradas pela ordem. */
+  let qtd = 0;
+  if(numeros.length){
+    const maior = Math.max(...numeros);
+    if(maior >= 1 && maior <= 9 && numeros.length >= maior - 1) qtd = maior;
+  }
   /* Cabeçalho em duas linhas: "PEDIDOS CARGA" repetido, número na linha de baixo.
      Conta repetições por linha (as tabelas empilhadas repetem o cabeçalho). */
+  let mencoesMax = 0;
   (linhas || String(texto||"").split(/\r?\n/)).forEach(linha => {
     const normLinha = normalizar(corrigirPalavrasOCR(linha));
     const mencoes = (normLinha.match(/PEDIDOS CARGA/g) || []).length;
+    mencoesMax = Math.max(mencoesMax, mencoes);
     if(mencoes >= 2) qtd = Math.max(qtd, mencoes);
     /* Cabeçalho garbled ("PEDIDOS" some, sobra "CARGA 1 ... CARGA 4"). */
     const cargas = (normLinha.match(/\bCARGA\b/g) || []).length;
@@ -752,7 +763,9 @@ function detectarQtdCargas(texto, linhas){
     if(n >= 5) contagens[n] = (contagens[n]||0) + 1;
   });
   const moda = Object.entries(contagens).sort((a,b)=>b[1]-a[1])[0];
-  if(moda && moda[1] >= 3) qtd = Math.max(qtd, Number(moda[0]) - 3);
+  /* Com cabeçalho legível, a moda das linhas não inventa coluna a mais. */
+  if(moda && moda[1] >= 3 && mencoesMax < 2)
+    qtd = Math.max(qtd, Number(moda[0]) - 3);
   return Math.max(1, Math.min(9, qtd || 1));
 }
 /* Separa linhas que o OCR juntou (dois produtos na mesma linha) e junta
@@ -883,103 +896,266 @@ function parsePlanejamentoText(texto, origem){
    FALTA PRODUZIR são faixas ignoradas. O produto vem da consulta SQL pelo
    código; o nome lido só entra se não houver código conhecido. */
 function parsePlanejamentoPalavras(palavrasBrutas, origem){
-  const palavras = (palavrasBrutas || [])
+  let palavras = (palavrasBrutas || [])
     .map(p => {
       const b = p && (p.bbox || p);
       const texto = String((p && (p.text != null ? p.text : p.str)) || "").trim();
       if(!texto || !b || ![b.x0,b.y0,b.x1,b.y1].every(v => isFinite(Number(v))))
         return null;
+      const confianca = p && (p.confidence != null ? p.confidence : p.confianca);
       return { texto, x0:Number(b.x0), y0:Number(b.y0),
                x1:Number(b.x1), y1:Number(b.y1),
                cx:(Number(b.x0)+Number(b.x1))/2,
                cy:(Number(b.y0)+Number(b.y1))/2,
-               altura:Math.max(1, Number(b.y1)-Number(b.y0)) };
+               altura:Math.max(1, Number(b.y1)-Number(b.y0)),
+               confianca: isFinite(Number(confianca)) && confianca != null
+                 ? Number(confianca) : null };
     })
     .filter(Boolean)
     .sort((a,b) => (a.cy - b.cy) || (a.x0 - b.x0));
   const vazio = { qtdCargas:0, origem: origem||"foto do planejamento",
-    naoReconhecidos:[], avisos:[], versaoLeitura: MARCADOR_IMPORTACAO,
-    cargas:[], porCoordenadas:true };
+    naoReconhecidos:[], avisos:[], suspeitos:[],
+    versaoLeitura: MARCADOR_IMPORTACAO, cargas:[], porCoordenadas:true };
   if(!palavras.length) return vazio;
   const normPalavra = p => normalizar(corrigirPalavrasOCR(p.texto));
   const alturas = palavras.map(p => p.altura).sort((a,b)=>a-b);
   const alturaMediana = alturas[Math.floor(alturas.length/2)] || 10;
+  const h = alturaMediana;
 
-  /* Âncoras de cabeçalho: "PEDIDOS CARGA" (+ número na mesma linha ou logo
-     abaixo, ex.: "1 (CX)"), FABRICA, ESTOQUE, FALTA. Tabelas empilhadas
-     repetem o cabeçalho: cada faixa de Y vira uma tabela. */
+  /* Faixas horizontais sobrepostas leem a mesma palavra duas vezes, com
+     jitter de poucos pixels: duplicata idêntica no mesmo lugar vira uma só
+     (fica a de maior confiança). Sem isso a mesma linha entrava com "dois
+     números na mesma coluna" e valores truncados competindo. */
+  const semDuplicatas = [];
+  palavras.forEach(p => {
+    const i = semDuplicatas.findIndex(q =>
+      normPalavra(q) === normPalavra(p) &&
+      Math.abs(q.cx - p.cx) <= h * 0.65 && Math.abs(q.cy - p.cy) <= h * 0.65);
+    if(i < 0){ semDuplicatas.push(p); return; }
+    if((p.confianca || 0) > (semDuplicatas[i].confianca || 0))
+      semDuplicatas[i] = p;
+  });
+  palavras = semDuplicatas;
+
+  /* Âncoras de cabeçalho: "PEDIDOS CARGA", FABRICA, ESTOQUE, FALTA.
+     O número da carga lido no cabeçalho ("4 (CX)") NÃO numera a coluna:
+     no OCR real ele já virou "7" e inventou uma Carga 7. Ele serve só de
+     sanity check; quem numera é a ORDEM das colunas entre ESTOQUE e FALTA.
+     A palavra CARGA parceira é a vizinha imediata à direita, na mesma
+     linha — nunca uma CARGA de outra coluna (jitter de cy fazia a âncora
+     casar com a CARGA errada e deslocava todas as fronteiras). */
   const ancoras = [];
-  palavras.forEach((p, i) => {
+  palavras.forEach(p => {
     const n = normPalavra(p);
     if(n === "FABRICA" || n === "ESTOQUE" || n === "FALTA"){
       ancoras.push({ tipo:n.toLowerCase(), cx:p.cx, cy:p.cy, y1:p.y1 });
       return;
     }
-    if(n !== "PEDIDOS") return;
-    const vizinha = palavras.slice(i+1, i+6).find(q =>
-      Math.abs(q.cy - p.cy) <= alturaMediana && q.x0 >= p.x0 - alturaMediana);
-    let fimX = p.x1, numero = null;
-    if(vizinha && normPalavra(vizinha) === "CARGA"){
-      fimX = vizinha.x1;
-      const depois = palavras.filter(q => q !== p && q !== vizinha &&
-        Math.abs(q.cy - p.cy) <= alturaMediana && q.x0 >= vizinha.x1 - 2 &&
-        q.x0 <= vizinha.x1 + alturaMediana * 4);
-      const numPalavra = depois.find(q => /^\d{1,2}$/.test(q.texto.trim()));
-      if(numPalavra){ numero = Number(numPalavra.texto.trim()); fimX = numPalavra.x1; }
+    if(n !== "PEDIDOS" && n !== "PEDIDO") return;
+    const carga = palavras
+      .filter(q => q !== p && normPalavra(q) === "CARGA" &&
+        Math.abs(q.cy - p.cy) <= h * 0.7 &&
+        q.x0 >= p.x1 - h * 0.5 && q.x0 - p.x1 <= h * 2.5)
+      .sort((a,b) => a.x0 - b.x0)[0];
+    const fimX = carga ? carga.x1 : p.x1;
+    const cx = (p.x0 + fimX) / 2;
+    let numeroLido = null;
+    if(carga){
+      const aoLado = palavras
+        .filter(q => Math.abs(q.cy - p.cy) <= h * 0.7 &&
+          q.x0 >= carga.x1 - 2 && q.x0 - carga.x1 <= h * 1.5 &&
+          /^\d{1,2}$/.test(q.texto.trim()))
+        .sort((a,b) => a.x0 - b.x0)[0];
+      if(aoLado) numeroLido = Number(aoLado.texto.trim());
     }
-    if(numero == null){
-      /* Número na linha de baixo, sob o cabeçalho ("1 (CX)"). */
-      const abaixo = palavras.filter(q =>
-        q.cy > p.cy + alturaMediana * 0.4 &&
-        q.cy < p.cy + alturaMediana * 2.6 &&
-        q.cx >= p.x0 - alturaMediana && q.cx <= fimX + alturaMediana * 2 &&
-        /^\d{1,2}$/.test(q.texto.trim()));
-      if(abaixo.length) numero = Number(abaixo[0].texto.trim());
+    if(numeroLido == null){
+      /* Número na linha de baixo, sob o centro da coluna ("1 (CX)"). */
+      const abaixo = palavras
+        .filter(q => q.cy > p.cy + h * 0.4 && q.cy < p.cy + h * 2.2 &&
+          Math.abs(q.cx - cx) <= h * 1.6 && /^\d{1,2}$/.test(q.texto.trim()))
+        .sort((a,b) => Math.abs(a.cx - cx) - Math.abs(b.cx - cx))[0];
+      if(abaixo) numeroLido = Number(abaixo.texto.trim());
     }
-    ancoras.push({ tipo:"pedidos", numero,
-      cx:(p.x0 + fimX)/2, cy:p.cy, y1:p.y1 });
+    ancoras.push({ tipo:"pedidos", numeroLido, cx, cy:p.cy, y1:p.y1 });
   });
-  const pedidosAncoras = ancoras.filter(a => a.tipo === "pedidos");
-  if(!pedidosAncoras.length) return vazio;
+  if(!ancoras.some(a => a.tipo === "pedidos")) return vazio;
 
-  /* Agrupa âncoras em tabelas por Y (cabeçalhos empilhados). */
+  /* Agrupa âncoras em tabelas por Y (cabeçalhos empilhados) e deduplica
+     âncoras repetidas da sobreposição de faixas. */
   const tabelas = [];
   ancoras.sort((a,b) => (a.cy - b.cy) || (a.cx - b.cx)).forEach(a => {
-    let t = tabelas.find(t => Math.abs(t.cy - a.cy) <= alturaMediana * 1.6);
+    let t = tabelas.find(t => Math.abs(t.cy - a.cy) <= h * 1.6);
     if(!t){ t = { cy:a.cy, colunas:[] }; tabelas.push(t); }
     t.colunas.push(a);
     t.cy = Math.min(t.cy, a.cy);
   });
   tabelas.sort((a,b) => a.cy - b.cy);
+  const mediana = lista => {
+    if(!lista.length) return null;
+    const s = [...lista].sort((a,b)=>a-b);
+    return s[Math.floor(s.length/2)];
+  };
   tabelas.forEach((t, ti) => {
     t.yInicio = t.cy;
     t.yFim = ti + 1 < tabelas.length ? tabelas[ti+1].cy : Infinity;
-    /* Sem número legível, a ordem esquerda->direita numera as cargas. */
-    let proximo = 1;
-    t.colunas.filter(c => c.tipo === "pedidos")
-      .sort((a,b) => a.cx - b.cx)
-      .forEach(c => { if(!c.numero || c.numero < 1 || c.numero > 9) c.numero = proximo; proximo = Math.max(proximo, c.numero + 1); });
-    /* Fronteiras entre colunas vizinhas (inclui as ignoradas, para o número
-       de FABRICA/ESTOQUE/FALTA nunca cair numa coluna de pedidos). */
-    t.colunas.sort((a,b) => a.cx - b.cx);
-    t.colunas.forEach((c, ci) => {
-      c.xMin = ci === 0 ? -Infinity : (t.colunas[ci-1].cx + c.cx)/2;
-      c.xMax = ci === t.colunas.length - 1 ? Infinity : (c.cx + t.colunas[ci+1].cx)/2;
+    ["fabrica","estoque","falta"].forEach(tipo => {
+      t[tipo + "Cx"] = mediana(
+        t.colunas.filter(c => c.tipo === tipo).map(c => c.cx));
+    });
+    const pedidos = t.colunas.filter(c => c.tipo === "pedidos")
+      .sort((a,b) => a.cx - b.cx);
+    t.ancorasPedidos = [];
+    pedidos.forEach(a => {
+      const anterior = t.ancorasPedidos[t.ancorasPedidos.length - 1];
+      if(anterior && a.cx - anterior.cx < h * 2.2){
+        if(anterior.numeroLido == null) anterior.numeroLido = a.numeroLido;
+        return;
+      }
+      t.ancorasPedidos.push(a);
     });
   });
-  const qtdCargas = Math.max(...tabelas.flatMap(t =>
-    t.colunas.filter(c => c.tipo === "pedidos").map(c => c.numero)), 1);
+  tabelas.splice(0, tabelas.length,
+    ...tabelas.filter(t => t.ancorasPedidos.length));
+  if(!tabelas.length) return vazio;
+
+  /* Quantas cargas existem: nº de colunas PEDIDOS (maior tabela), com o
+     número lido só valendo se a sequência for quase contígua (1,2,4 com uma
+     âncora faltando). "7" solto com 4 colunas é leitura errada, não carga. */
+  const avisos = [];
+  let qtdCargas = Math.max(...tabelas.map(t => t.ancorasPedidos.length));
+  tabelas.forEach(t => {
+    const lidos = [...new Set(t.ancorasPedidos
+      .map(a => a.numeroLido).filter(n => n != null && n >= 1 && n <= 9))];
+    if(lidos.length){
+      const maior = Math.max(...lidos);
+      if(maior > qtdCargas && lidos.length >= maior - 1)
+        qtdCargas = Math.min(9, Math.max(qtdCargas, maior));
+      if(maior > t.ancorasPedidos.length + 1 ||
+         lidos.some((n,i) => n !== i + 1))
+        avisos.push("Número de carga no cabeçalho ilegível (" +
+          lidos.join(", ") + "): as colunas foram numeradas pela ordem, " +
+          "da esquerda para a direita, entre ESTOQUE e FALTA.");
+    }
+  });
+  qtdCargas = Math.max(1, Math.min(9, qtdCargas));
+
+  /* Centros das colunas: os números das linhas de dados formam clusters de
+     X entre ESTOQUE e FALTA — é onde as quantidades realmente estão, mesmo
+     se o cabeçalho estiver deslocado/garbled ou faltando uma âncora.
+     Cluster conta só com apoio de 2+ linhas; sobrando cluster, funde os
+     mais próximos; faltando, completa pelas âncoras/interpolação. */
+  tabelas.forEach(t => {
+    const limiteEsq = t.estoqueCx != null ? t.estoqueCx + h * 1.2 : -Infinity;
+    const limiteDir = t.faltaCx != null ? t.faltaCx - h * 1.2 : Infinity;
+    const numericas = palavras.filter(p =>
+      p.cy > t.cy + h * 1.7 && p.cy < t.yFim &&
+      p.cx > limiteEsq && p.cx < limiteDir &&
+      tokenNumero(p.texto) !== null &&
+      !/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim()));
+    const clusters = [];
+    numericas.sort((a,b) => a.cx - b.cx).forEach(p => {
+      const ultimo = clusters[clusters.length - 1];
+      if(ultimo && p.cx - ultimo.ultimoCx <= h * 1.6){
+        ultimo.xs.push(p.cx); ultimo.ultimoCx = p.cx;
+        ultimo.linhas.add(Math.round(p.cy / (h * 1.2)));
+      } else {
+        clusters.push({ xs:[p.cx], ultimoCx:p.cx,
+          linhas:new Set([Math.round(p.cy / (h * 1.2))]) });
+      }
+    });
+    let centros = clusters
+      .filter(c => c.linhas.size >= 2 || numericas.length < 8)
+      .map(c => ({ cx: mediana(c.xs), peso: c.xs.length }));
+    while(centros.length > qtdCargas){
+      let melhorI = 0, menorGap = Infinity;
+      for(let i = 0; i + 1 < centros.length; i++){
+        const gap = centros[i+1].cx - centros[i].cx;
+        if(gap < menorGap){ menorGap = gap; melhorI = i; }
+      }
+      const a = centros[melhorI], b = centros[melhorI + 1];
+      centros.splice(melhorI, 2, {
+        cx: (a.cx * a.peso + b.cx * b.peso) / (a.peso + b.peso),
+        peso: a.peso + b.peso });
+    }
+    if(centros.length < qtdCargas){
+      /* Completa com as âncoras PEDIDOS que não caíram num cluster. */
+      t.ancorasPedidos.forEach(a => {
+        if(centros.length >= qtdCargas) return;
+        if(centros.every(c => Math.abs(c.cx - a.cx) > h * 2.2))
+          centros.push({ cx:a.cx, peso:1 });
+      });
+      centros.sort((a,b) => a.cx - b.cx);
+    }
+    if(centros.length < qtdCargas){
+      /* Interpola/extrapola pelo espaçamento conhecido ou pela faixa
+         ESTOQUE..FALTA (colunas igualmente espaçadas no planejamento). */
+      const gaps = [];
+      for(let i = 0; i + 1 < centros.length; i++)
+        gaps.push(centros[i+1].cx - centros[i].cx);
+      let espacamento = mediana(gaps);
+      if(!espacamento && t.estoqueCx != null && t.faltaCx != null)
+        espacamento = (t.faltaCx - t.estoqueCx) / (qtdCargas + 1);
+      if(!espacamento) espacamento = h * 5;
+      let guard = 0;
+      while(centros.length < qtdCargas && guard++ < 20){
+        let inseriu = false;
+        for(let i = 0; i + 1 < centros.length; i++){
+          if(centros[i+1].cx - centros[i].cx > espacamento * 1.55){
+            centros.splice(i + 1, 0,
+              { cx:(centros[i].cx + centros[i+1].cx) / 2, peso:0 });
+            inseriu = true; break;
+          }
+        }
+        if(inseriu) continue;
+        const ultimo = centros[centros.length - 1];
+        const primeiro = centros[0];
+        if(ultimo && (t.faltaCx == null ||
+            ultimo.cx + espacamento < t.faltaCx - h * 0.5))
+          centros.push({ cx:ultimo.cx + espacamento, peso:0 });
+        else if(primeiro)
+          centros.unshift({ cx:primeiro.cx - espacamento, peso:0 });
+        else if(t.estoqueCx != null && t.faltaCx != null)
+          centros.push({ cx:t.estoqueCx +
+            (t.faltaCx - t.estoqueCx) / (qtdCargas + 1), peso:0 });
+        else break;
+        centros.sort((a,b) => a.cx - b.cx);
+      }
+    }
+    centros = centros.slice(0, qtdCargas).sort((a,b) => a.cx - b.cx);
+    const gapsFinais = [];
+    for(let i = 0; i + 1 < centros.length; i++)
+      gapsFinais.push(centros[i+1].cx - centros[i].cx);
+    t.espacamento = mediana(gapsFinais) || h * 5;
+    /* Fronteiras: ponto médio entre centros vizinhos; nas pontas, ponto
+       médio com ESTOQUE/FALTA — número de FALTA/FÁBRICA/ESTOQUE nunca cai
+       numa coluna de pedidos, e faixa não se estende ao infinito. */
+    t.colunasPedidos = centros.map((c, i) => {
+      const numero = i + 1; // ordem esquerda->direita, nunca o dígito lido
+      let xMin = i === 0
+        ? (t.estoqueCx != null ? (t.estoqueCx + c.cx) / 2
+                               : c.cx - t.espacamento / 2)
+        : (centros[i-1].cx + c.cx) / 2;
+      let xMax = i === centros.length - 1
+        ? (t.faltaCx != null ? (c.cx + t.faltaCx) / 2
+                             : c.cx + t.espacamento / 2)
+        : (c.cx + centros[i+1].cx) / 2;
+      xMin = Math.max(xMin, c.cx - t.espacamento * 0.8);
+      xMax = Math.min(xMax, c.cx + t.espacamento * 0.8);
+      return { numero, cx:c.cx, xMin, xMax };
+    });
+  });
 
   /* Linhas: palavras abaixo do cabeçalho da tabela, agrupadas por Y. */
-  const porNumero = {}, naoReconhecidos = [], avisos = [];
+  const porNumero = {}, naoReconhecidos = [], suspeitos = [];
   const vistos = new Set();
+  const linhasSemNumero = [];
   tabelas.forEach(t => {
     const daTabela = palavras.filter(p =>
-      p.cy > t.cy + alturaMediana * 0.8 && p.cy < t.yFim);
+      p.cy > t.cy + h * 0.8 && p.cy < t.yFim);
     const linhas = [];
     daTabela.forEach(p => {
       let linha = linhas.find(l =>
-        Math.abs(l.cy - p.cy) <= Math.max(alturaMediana * 0.7, p.altura * 0.7));
+        Math.abs(l.cy - p.cy) <= Math.max(h * 0.7, p.altura * 0.7));
       if(!linha){ linha = { cy:p.cy, palavras:[] }; linhas.push(linha); }
       linha.palavras.push(p);
     });
@@ -995,43 +1171,89 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
         return;
       if(/\b(TOTAL|SUBTOTAL)\b/.test(nomeDaLinha(textoLinha).toUpperCase())) return;
       const codigo = extrairCodigo(textoLinha);
-      /* Quantidades: palavras numéricas dentro da faixa X de cada coluna
-         PEDIDOS CARGA. Milhar partido ("1 234") junta; sinal "-" colado à
-         esquerda negativiza; só quantidade > 0 entra. */
-      const valores = {}, numerosLidos = [];
+      /* Quantidades: palavras numéricas dentro da faixa X de cada coluna.
+         Valor com sinal de leitura incerta (letra colada = dígito cortado,
+         confiança baixa, colado na fronteira, dois números competindo) não
+         entra como certo: vai marcado para conferir/digitar na conferência. */
+      const valores = {}, numerosLidos = [], motivosPorCarga = {};
       let leuNumeroPedidos = false;
-      t.colunas.filter(c => c.tipo === "pedidos").forEach(col => {
+      const colunasSemNumero = [];
+      t.colunasPedidos.forEach(col => {
         const naColuna = ps.filter(p => p.cx >= col.xMin && p.cx < col.xMax);
         const numeros = [];
         naColuna.forEach(p => {
           if(/^[—–−-]$/.test(p.texto.trim())){
-            if(numeros.length) numeros[numeros.length-1] =
-              -Math.abs(numeros[numeros.length-1]);
+            if(numeros.length) numeros[numeros.length-1].valor =
+              -Math.abs(numeros[numeros.length-1].valor);
             return;
           }
           const n = tokenNumero(p.texto);
-          if(n !== null && !/^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim()))
-            numeros.push(n);
+          if(n === null ||
+             /^[9GQ][9GQ][0-9OIL|SBZ]{4}$/i.test(p.texto.trim())) return;
+          const motivos = [];
+          if(/^[A-Za-z]{1,2}\d/.test(p.texto.trim()))
+            motivos.push("letra colada no número (“" + p.texto.trim() +
+              "”), dígito pode ter sido cortado");
+          else if(/[OoIl|]/.test(p.texto.trim()) && p.texto.trim().length > 1)
+            motivos.push("número lido com letra no lugar de dígito (“" +
+              p.texto.trim() + "”)");
+          if(p.confianca != null && p.confianca < 55)
+            motivos.push("confiança baixa do OCR (" +
+              Math.round(p.confianca) + "%)");
+          if(Math.min(p.cx - col.xMin, col.xMax - p.cx) <
+             t.espacamento * 0.16)
+            motivos.push("número colado na fronteira da coluna, pode ser da carga vizinha");
+          numeros.push({ valor:n, texto:p.texto.trim(), cx:p.cx,
+            confianca:p.confianca, motivos });
         });
-        let qtd = null;
-        if(numeros.length === 1) qtd = numeros[0];
-        else if(numeros.length >= 2){
-          /* "1 234" = 1234; senão fica o maior módulo e avisa. */
-          if(numeros.length === 2 && numeros[0] > 0 && numeros[0] < 100 &&
-             numeros[1] >= 100 && numeros[1] <= 999)
-            qtd = numeros[0] * 1000 + numeros[1];
-          else {
-            qtd = numeros.reduce((m,n) => Math.abs(n) > Math.abs(m) ? n : m, 0);
-            avisos.push("Dois números na mesma coluna (Carga " + col.numero +
-              ") de " + (codigo || nomeDaLinha(textoLinha).slice(0,40)) +
-              ": confira na conferência.");
+        /* Mesmo valor lido duas vezes (faixa sobreposta) é um só. */
+        const distintos = [];
+        numeros.forEach(n => {
+          if(!distintos.some(d => d.valor === n.valor &&
+              Math.abs(d.cx - n.cx) <= h * 1.2)) distintos.push(n);
+        });
+        let escolhido = null;
+        if(distintos.length === 1) escolhido = distintos[0];
+        else if(distintos.length >= 2){
+          /* "1 234" = 1234 (milhar partido, partes vizinhas). */
+          const ordenados = [...distintos].sort((a,b) => a.cx - b.cx);
+          if(distintos.length === 2 && ordenados[0].valor > 0 &&
+             ordenados[0].valor < 100 && ordenados[1].valor >= 100 &&
+             ordenados[1].valor <= 999 &&
+             ordenados[1].cx - ordenados[0].cx < t.espacamento * 0.45 &&
+             !ordenados[0].motivos.length && !ordenados[1].motivos.length){
+            escolhido = { valor: ordenados[0].valor * 1000 + ordenados[1].valor,
+              texto: ordenados[0].texto + " " + ordenados[1].texto,
+              cx: col.cx, confianca: null, motivos: [] };
+          } else {
+            /* Dois números competindo (ex.: leitura cheia x truncada):
+               fica o de maior confiança / mais dígitos, marcado suspeito. */
+            escolhido = [...distintos].sort((a,b) => {
+              const confA = a.confianca == null ? 70 : a.confianca;
+              const confB = b.confianca == null ? 70 : b.confianca;
+              if(Math.abs(confA - confB) >= 20) return confB - confA;
+              const digA = String(Math.abs(a.valor)).length;
+              const digB = String(Math.abs(b.valor)).length;
+              if(digA !== digB) return digB - digA;
+              return Math.abs(b.valor) - Math.abs(a.valor);
+            })[0];
+            escolhido.motivos = escolhido.motivos.concat(
+              "dois números na mesma coluna (" +
+              distintos.map(d => d.texto).join(" e ") + ")");
           }
         }
-        if(qtd !== null){
+        if(escolhido){
           leuNumeroPedidos = true;
-          numerosLidos.push(qtd);
-          if(qtd > 0) valores[col.numero] = (valores[col.numero]||0) + qtd;
-        }
+          numerosLidos.push(escolhido.valor);
+          if(escolhido.valor > 0){
+            valores[col.numero] = (valores[col.numero]||0) + escolhido.valor;
+            if(escolhido.motivos.length)
+              motivosPorCarga[col.numero] = escolhido.motivos;
+          } else if(escolhido.motivos.length &&
+                    escolhido.motivos.some(m => /cortado|letra/.test(m))){
+            motivosPorCarga[col.numero] = escolhido.motivos;
+          }
+        } else colunasSemNumero.push(col.numero);
       });
       const doBanco = codigo && consultarProdutoPorCodigo(codigo);
       const produto = doBanco ? doBanco.nome : casarProduto(textoLinha);
@@ -1068,6 +1290,13 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
         return;
       }
       vistos.add(chave);
+      Object.entries(motivosPorCarga).forEach(([numero, motivos]) => {
+        suspeitos.push({ numero:Number(numero), produto,
+          valor: valores[numero] || 0, motivo: motivos.join("; ") });
+      });
+      if(colunasSemNumero.length)
+        linhasSemNumero.push(produto + " (Carga " +
+          colunasSemNumero.join(", ") + ")");
       Object.entries(valores).forEach(([numero, qtd]) => {
         const n = Number(numero);
         if(!porNumero[n]) porNumero[n] = { numero:n, itens:{} };
@@ -1075,10 +1304,28 @@ function parsePlanejamentoPalavras(palavrasBrutas, origem){
       });
     });
   });
+  suspeitos.slice(0, 12).forEach(s => {
+    avisos.push("Confira " + s.produto + " na Carga " + s.numero +
+      (s.valor > 0 ? " (" + s.valor + " cx lidas)" : "") + ": " + s.motivo +
+      ". Corrija na conferência se estiver errado.");
+  });
+  if(suspeitos.length > 12)
+    avisos.push("E mais " + (suspeitos.length - 12) +
+      " valor(es) com leitura incerta marcados com ⚠️ na conferência.");
+  if(linhasSemNumero.length)
+    avisos.push(linhasSemNumero.length +
+      " linha(s) com coluna sem número lido (pode ser zero ou valor cortado): " +
+      linhasSemNumero.slice(0, 5).join("; ") +
+      (linhasSemNumero.length > 5 ? "…" : "") + ". Confira na foto.");
   const cargas = Object.values(porNumero).sort((a,b) => a.numero - b.numero);
   return { qtdCargas, origem: origem||"foto do planejamento",
-    naoReconhecidos, avisos, versaoLeitura: MARCADOR_IMPORTACAO,
-    cargas, porCoordenadas:true };
+    naoReconhecidos, avisos, suspeitos, versaoLeitura: MARCADOR_IMPORTACAO,
+    cargas, porCoordenadas:true,
+    /* Geometria para a segunda passada de OCR só nos números (lerFoto). */
+    geometria: { qtdCargas, tabelas: tabelas.map(t => ({
+      cy:t.cy, yFim:t.yFim, estoqueCx:t.estoqueCx, faltaCx:t.faltaCx,
+      espacamento:t.espacamento,
+      centros:t.colunasPedidos.map(c => c.cx) })) } };
 }
 /* Prefere a leitura por coordenadas quando ela resolve mais itens com
    quantidade; senão fica o parser de texto (fallback). */
@@ -2128,11 +2375,17 @@ function mostrarRevisao(revisao){
     '. Só foram lidas as colunas PEDIDOS CARGA. Corrija qualquer valor (0 remove o item). Cada carga vira um carregamento separado, sem reaproveitar saldo.</p>' +
     revisao.cargas.map((cg,ci) =>
       '<div class="revisao-carga"><h3>Carga ' + cg.numero + "</h3>" +
-      Object.entries(cg.itens).sort((a,b) => compararProdutos(a[0], b[0])).map(([p,q]) =>
-        '<div class="revisao-linha"><span>' + esc(p) + '</span>' +
-        '<input type="number" min="0" step="1" inputmode="numeric" value="' + q +
-        '" data-revisao="' + ci + "|" + esc(p) + '" aria-label="Previsto de ' + esc(p) + ' na Carga ' + cg.numero + '"> cx</div>'
-      ).join("") + "</div>"
+      Object.entries(cg.itens).sort((a,b) => compararProdutos(a[0], b[0])).map(([p,q]) => {
+        /* Valor com leitura incerta vem marcado: conferir/digitar antes de aplicar. */
+        const suspeito = (revisao.suspeitos || []).find(
+          s => s.numero === cg.numero && s.produto === p);
+        return '<div class="revisao-linha"><span>' + esc(p) +
+          (suspeito ? ' <span class="revisao-suspeito" title="' +
+            esc(suspeito.motivo) + '">⚠️ conferir</span>' : "") + '</span>' +
+          '<input type="number" min="0" step="1" inputmode="numeric" value="' + q +
+          (suspeito ? '" class="suspeito' : "") +
+          '" data-revisao="' + ci + "|" + esc(p) + '" aria-label="Previsto de ' + esc(p) + ' na Carga ' + cg.numero + '"> cx</div>';
+      }).join("") + "</div>"
     ).join("") + blocoAvisos + blocoNaoRec +
     '<button id="btn-aplicar-revisao" class="btn btn-primario btn-grande" type="button">Aplicar e criar carga(s)</button>' +
     '<button id="btn-cancelar-revisao" class="btn btn-secundario btn-grande" type="button">Cancelar</button>';
@@ -2213,11 +2466,13 @@ async function prepararCanvasFoto(arquivo){
   largura = fonte.width || fonte.naturalWidth;
   altura = fonte.height || fonte.naturalHeight;
   if(!largura || !altura) throw new Error("imagem sem dimensões");
+  /* Upscale maior: na foto real (1575px) os dígitos de 4 casas saíam
+     truncados ("1563" -> "156"). Alvo ~3200px de largura ajuda o OCR a
+     separar cada dígito; o teto de pixels evita travar o celular. */
   let escala = 1;
-  if(largura < 2000) escala = Math.min(2.5, 2600 / largura);
-  else if(largura > 3200) escala = 3200 / largura;
-  if(largura * altura * escala * escala > 14000000)
-    escala = Math.sqrt(14000000 / (largura * altura));
+  if(largura < 3200) escala = Math.min(3, 3200 / largura);
+  if(largura * altura * escala * escala > 16000000)
+    escala = Math.sqrt(16000000 / (largura * altura));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(largura * escala);
   canvas.height = Math.round(altura * escala);
@@ -2241,6 +2496,10 @@ async function prepararCanvasFoto(arquivo){
   for(let i=0;i<dados.length;i+=4){
     let cinza = 0.299*dados[i] + 0.587*dados[i+1] + 0.114*dados[i+2];
     cinza = Math.max(0, Math.min(255, (cinza - minimo) * 255 / faixa));
+    /* Curva S suave: escurece o traço do dígito e clareia o fundo colorido
+       das células, sem binarizar (o cabeçalho colorido precisa continuar
+       legível para as âncoras PEDIDOS/ESTOQUE/FALTA). */
+    cinza = Math.max(0, Math.min(255, 128 + (cinza - 128) * 1.22));
     dados[i] = dados[i+1] = dados[i+2] = cinza;
   }
   ctx.putImageData(imagem, 0, 0);
@@ -2251,7 +2510,9 @@ function faixasDoCanvas(canvas){
   const qtdFaixas = proporcao > 0.85 ? 3 : (proporcao > 0.55 ? 2 : 1);
   if(qtdFaixas === 1) return [{ canvas, y:0 }];
   const alturaFaixa = Math.ceil(canvas.height / qtdFaixas);
-  const sobreposicao = Math.round(alturaFaixa * 0.07);
+  /* Sobreposição maior: linha na borda da faixa era lida cortada nas duas.
+     Palavra duplicada da sobreposição é deduplicada no parser. */
+  const sobreposicao = Math.round(alturaFaixa * 0.14);
   const faixas = [];
   for(let i=0;i<qtdFaixas;i++){
     const y = Math.max(0, i * alturaFaixa - (i ? sobreposicao : 0));
@@ -2267,6 +2528,57 @@ function faixasDoCanvas(canvas){
   }
   return faixas;
 }
+/* Segunda passada de OCR só na região numérica (ESTOQUE..FALTA), com
+   whitelist de dígitos: na foto real a primeira passada cortava dígitos
+   ("1563" -> "156", "1451" -> "a15"). Recorte ampliado + só dígitos lê a
+   quantidade sem confundir com letra. Devolve palavras já na coordenada
+   global da foto; qualquer falha devolve [] e vale a primeira passada. */
+async function segundaPassadaNumeros(canvas, worker, geometria, status){
+  const tabelas = (geometria && geometria.tabelas) || [];
+  const estoques = tabelas.map(t => t.estoqueCx).filter(v => v != null);
+  const faltas = tabelas.map(t => t.faltaCx).filter(v => v != null);
+  const espacamento = Math.max(...tabelas.map(t => t.espacamento || 0), 40);
+  if(!estoques.length || !faltas.length) return [];
+  const x0 = Math.max(0, Math.floor(Math.min(...estoques) - espacamento * 0.7));
+  const x1 = Math.min(canvas.width,
+    Math.ceil(Math.max(...faltas) + espacamento * 0.7));
+  if(x1 - x0 < 80) return [];
+  const escala = Math.min(1.5, 2400 / (x1 - x0));
+  const recorte = document.createElement("canvas");
+  recorte.width = Math.round((x1 - x0) * escala);
+  recorte.height = Math.round(canvas.height * escala);
+  const ctx = recorte.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(canvas, x0, 0, x1 - x0, canvas.height,
+    0, 0, recorte.width, recorte.height);
+  await worker.setParameters({
+    tessedit_pageseg_mode: "6",
+    preserve_interword_spaces: "1",
+    tessedit_char_whitelist: "0123456789-()"
+  });
+  try{
+    const faixas = faixasDoCanvas(recorte);
+    const palavras = [];
+    for(let i = 0; i < faixas.length; i++){
+      status.textContent = "Conferindo os números das colunas" +
+        (faixas.length > 1
+          ? " (parte " + (i + 1) + " de " + faixas.length + ")" : "") + "...";
+      const resultado = await worker.recognize(faixas[i].canvas);
+      const dados = (resultado && resultado.data) || {};
+      (dados.words || []).forEach(w => {
+        if(!w || !w.bbox || tokenNumero(w.text) === null) return;
+        palavras.push({ text: w.text, confidence: w.confidence, bbox: {
+          x0: w.bbox.x0 / escala + x0, x1: w.bbox.x1 / escala + x0,
+          y0: (w.bbox.y0 + faixas[i].y) / escala,
+          y1: (w.bbox.y1 + faixas[i].y) / escala } });
+      });
+    }
+    return palavras;
+  }finally{
+    await worker.setParameters({ tessedit_char_whitelist: "" });
+  }
+}
 async function lerFoto(arquivo){
   const status = $("ocr-status");
   if(typeof Tesseract === "undefined") await garantirBiblioteca("tesseract");
@@ -2279,8 +2591,10 @@ async function lerFoto(arquivo){
   try{
     let texto = "";
     let palavras = [];
+    let canvasFoto = null;
     try{
       const canvas = await prepararCanvasFoto(arquivo);
+      canvasFoto = canvas;
       const faixas = faixasDoCanvas(canvas);
       worker = await Tesseract.createWorker("por", 1, {
         logger: m => {
@@ -2300,10 +2614,11 @@ async function lerFoto(arquivo){
         const resultado = await worker.recognize(faixas[i].canvas);
         const dados = (resultado && resultado.data) || {};
         textos.push(dados.text || "");
-        /* Palavras com bbox: quantidade vai para a coluna pela posição X,
-           mesmo com zero dropado ou número garbled no texto puro. */
+        /* Palavras com bbox e confiança: quantidade vai para a coluna pela
+           posição X; confiança baixa marca o valor para conferir. */
         (dados.words || []).forEach(w => {
-          if(w && w.bbox) palavras.push({ text: w.text, bbox: {
+          if(w && w.bbox) palavras.push({ text: w.text,
+            confidence: w.confidence, bbox: {
             x0: w.bbox.x0, x1: w.bbox.x1,
             y0: w.bbox.y0 + faixas[i].y, y1: w.bbox.y1 + faixas[i].y } });
         });
@@ -2316,9 +2631,60 @@ async function lerFoto(arquivo){
       palavras = (dados.words || []).filter(w => w && w.bbox);
     }
     await aguardarBancoSqlProdutos();
-    const revisao = escolherMelhorLeitura(
-      palavras.length
-        ? parsePlanejamentoPalavras(palavras, "foto do planejamento") : null,
+    let revisaoCoord = palavras.length
+      ? parsePlanejamentoPalavras(palavras, "foto do planejamento") : null;
+    /* Segunda passada só nos números, usando a geometria da primeira:
+       substitui as palavras numéricas da região ESTOQUE..FALTA e relê.
+       Só vale se não perder itens; valor que mudar entre as passadas
+       entra marcado para conferir, nunca silencioso. */
+    if(revisaoCoord && revisaoCoord.geometria && canvasFoto && worker){
+      try{
+        const palavrasNum = await segundaPassadaNumeros(
+          canvasFoto, worker, revisaoCoord.geometria, status);
+        if(palavrasNum.length){
+          const geo = revisaoCoord.geometria;
+          const espacamento = Math.max(
+            ...geo.tabelas.map(t => t.espacamento || 0), 40);
+          const xMin = Math.min(...geo.tabelas
+            .map(t => t.estoqueCx).filter(v => v != null)) - espacamento * 0.7;
+          const xMax = Math.max(...geo.tabelas
+            .map(t => t.faltaCx).filter(v => v != null)) + espacamento * 0.7;
+          const base = palavras.filter(p => {
+            const cx = (p.bbox.x0 + p.bbox.x1) / 2;
+            return !(tokenNumero(p.text) !== null && cx >= xMin && cx <= xMax);
+          });
+          const revisao2 = parsePlanejamentoPalavras(
+            base.concat(palavrasNum), "foto do planejamento");
+          const contar = r => (r.cargas || []).reduce(
+            (s,c) => s + Object.keys(c.itens).length, 0);
+          if(contar(revisao2) >= contar(revisaoCoord) && contar(revisao2) > 0){
+            const mapa1 = {}, mapa2 = {};
+            revisaoCoord.cargas.forEach(c => Object.entries(c.itens)
+              .forEach(([p,q]) => { mapa1[c.numero + "|" + p] = q; }));
+            revisao2.cargas.forEach(c => Object.entries(c.itens)
+              .forEach(([p,q]) => { mapa2[c.numero + "|" + p] = q; }));
+            const mudancas = Object.keys(mapa2)
+              .filter(k => mapa1[k] != null && mapa1[k] !== mapa2[k]);
+            mudancas.slice(0, 12).forEach(k => {
+              const [numero, produto] = [k.slice(0, k.indexOf("|")),
+                k.slice(k.indexOf("|") + 1)];
+              revisao2.avisos.push("Confira " + produto + " na Carga " +
+                numero + ": a primeira leitura deu " + mapa1[k] +
+                " cx e a conferência dos números deu " + mapa2[k] +
+                " cx. Valeu a segunda; corrija na conferência se estiver errado.");
+              revisao2.suspeitos.push({ numero:Number(numero), produto,
+                valor:mapa2[k],
+                motivo:"leituras divergentes (" + mapa1[k] + " x " + mapa2[k] + ")" });
+            });
+            if(mudancas.length > 12)
+              revisao2.avisos.push("E mais " + (mudancas.length - 12) +
+                " valor(es) divergentes entre as duas leituras, marcados com ⚠️.");
+            revisaoCoord = revisao2;
+          }
+        }
+      }catch(errSegunda){ /* fica a primeira passada */ }
+    }
+    const revisao = escolherMelhorLeitura(revisaoCoord,
       parsePlanejamentoText(texto, "foto do planejamento"));
     status.textContent = resumoLeitura(revisao, "Foto lida:");
     mostrarRevisao(revisao);
